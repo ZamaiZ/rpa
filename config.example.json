@@ -1,0 +1,20 @@
+{
+  "environment": "development",
+  "paths": {
+    "data_dir": ".local",
+    "database": ".local/mega_rpa.sqlite3",
+    "input_root": "examples"
+  },
+  "ocr": {
+    "tesseract_exe": null,
+    "tessdata": null,
+    "language": "por"
+  },
+  "execution": {
+    "writes_enabled": false,
+    "flow_approved": false,
+    "non_production_confirmed": false,
+    "idempotency_fields": [],
+    "required_fields": []
+  }
+}
