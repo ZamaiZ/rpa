@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import shutil
 import sys
 from pathlib import Path
 from typing import Sequence
@@ -36,6 +37,12 @@ def _parser() -> argparse.ArgumentParser:
     simulate = commands.add_parser("simulate", help="Executa cenário exclusivamente fictício.")
     simulate.add_argument("--scenario", required=True, choices=tuple(item.value for item in SimulationScenario))
 
+    commands.add_parser("demo-supabase", help="Demonstra navegação web e uma consulta SELECT limitada.")
+    commands.add_parser(
+        "clear-supabase-session",
+        help="Remove o perfil local persistente da sessão Supabase após confirmação.",
+    )
+
     status = commands.add_parser("status", help="Lista metadados das execuções locais.")
     status.add_argument("--limit", type=int, default=50)
     return parser
@@ -51,14 +58,33 @@ def _ocr_status(config: AppConfig) -> dict[str, object]:
     }
 
 
+def _browser_status() -> dict[str, object]:
+    if importlib.util.find_spec("playwright") is None:
+        return {"playwright_installed": False, "chromium_installed": False}
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            chromium_installed = Path(playwright.chromium.executable_path).is_file()
+    except Exception as exc:
+        return {
+            "playwright_installed": True,
+            "chromium_installed": False,
+            "reason": f"não foi possível localizar o Chromium ({exc.__class__.__name__})",
+        }
+    return {"playwright_installed": True, "chromium_installed": chromium_installed}
+
+
 def _doctor(config: AppConfig) -> tuple[dict[str, object], int]:
     python_supported = (3, 11) <= sys.version_info[:2] < (3, 15)
     pymupdf_installed = importlib.util.find_spec("pymupdf") is not None
+    browser = _browser_status()
     ocr = _ocr_status(config)
     report = {
-        "ok": python_supported and pymupdf_installed,
+        "ok": python_supported and pymupdf_installed and browser["playwright_installed"] and browser["chromium_installed"],
         "python": {"version": ".".join(map(str, sys.version_info[:3])), "supported": python_supported},
         "pymupdf": {"installed": pymupdf_installed},
+        "browser": browser,
         "ocr": ocr,
         "configuration": {
             "path": str(config.config_path) if config.config_path else None,
@@ -78,6 +104,31 @@ def _doctor(config: AppConfig) -> tuple[dict[str, object], int]:
 
 def _load_item(config: AppConfig, input_path: Path):
     return JsonFixtureIntake(config.input_root).load(input_path)
+
+
+def _clear_supabase_session(profile_directory: Path) -> int:
+    if profile_directory.is_symlink():
+        raise ConfigurationError("O caminho do perfil é um link; não será removido.")
+    if not profile_directory.exists():
+        print("Nenhum perfil de sessão Supabase salvo.")
+        return 0
+    if not profile_directory.is_dir():
+        raise ConfigurationError("O caminho do perfil existe, mas não é uma pasta.")
+
+    try:
+        answer = input(
+            "Isso removerá somente o perfil local Supabase e exigirá novo login GitHub/MFA. "
+            "Confirma? [s/N] "
+        )
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in {"s", "sim"}:
+        print("Cancelado; o perfil da sessão foi preservado.")
+        return 0
+
+    shutil.rmtree(profile_directory)
+    print("Perfil local removido. A próxima demo solicitará login GitHub/MFA.")
+    return 0
 
 
 def _document_summary(item) -> tuple[list[str], list[dict[str, object]], list[tuple[str, int]]]:
@@ -123,6 +174,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             report, exit_code = _doctor(config)
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return exit_code
+
+        if args.command == "demo-supabase":
+            from ..demos.supabase_catalog_media import run_demo
+
+            with InstanceLock(config.data_dir / "instance.lock"):
+                run_demo()
+            return 0
+
+        if args.command == "clear-supabase-session":
+            from ..browser.profile import supabase_profile_directory
+
+            with InstanceLock(config.data_dir / "instance.lock"):
+                return _clear_supabase_session(supabase_profile_directory())
 
         if args.command == "status":
             if args.limit < 1 or args.limit > 500:

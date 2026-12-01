@@ -14,6 +14,8 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
 $previousConsoleEncoding = [Console]::OutputEncoding
 $previousPythonUtf8 = $env:PYTHONUTF8
 $previousPythonPath = $env:PYTHONPATH
+$previousPlaywrightBrowsersPath = $env:PLAYWRIGHT_BROWSERS_PATH
+$previousPlaywrightBrowsersPathWasSet = Test-Path Env:PLAYWRIGHT_BROWSERS_PATH
 $nativeErrorPreferenceExists = Test-Path Variable:PSNativeCommandUseErrorActionPreference
 $previousNativeErrorPreference = $null
 if ($nativeErrorPreferenceExists) {
@@ -23,6 +25,7 @@ if ($nativeErrorPreferenceExists) {
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $env:PYTHONUTF8 = '1'
 $env:PYTHONPATH = Join-Path $projectRoot 'src'
+$env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $projectRoot '.local\ms-playwright'
 $exitCode = 0
 try {
     Push-Location $projectRoot
@@ -43,6 +46,11 @@ try {
         Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
     } else {
         $env:PYTHONPATH = $previousPythonPath
+    }
+    if ($previousPlaywrightBrowsersPathWasSet) {
+        $env:PLAYWRIGHT_BROWSERS_PATH = $previousPlaywrightBrowsersPath
+    } else {
+        Remove-Item Env:PLAYWRIGHT_BROWSERS_PATH -ErrorAction SilentlyContinue
     }
     if ($nativeErrorPreferenceExists) {
         $PSNativeCommandUseErrorActionPreference = $previousNativeErrorPreference

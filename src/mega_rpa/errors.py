@@ -29,5 +29,9 @@ class LockBusyError(MegaRpaError):
     category = "lock"
 
 
+class BrowserAutomationError(MegaRpaError):
+    category = "browser"
+
+
 class UncertainOutcomeError(MegaRpaError):
     category = "uncertain"

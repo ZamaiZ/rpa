@@ -5,11 +5,13 @@ $previousErrorActionPreference = $ErrorActionPreference
 $previousOutputEncoding = $OutputEncoding
 $previousConsoleEncoding = [Console]::OutputEncoding
 $previousPythonUtf8 = $env:PYTHONUTF8
+$previousPlaywrightBrowsersPath = $env:PLAYWRIGHT_BROWSERS_PATH
 $previousTemp = $env:TEMP
 $previousTmp = $env:TMP
 $previousTempWasSet = Test-Path Env:TEMP
 $previousTmpWasSet = Test-Path Env:TMP
 $previousPythonUtf8WasSet = Test-Path Env:PYTHONUTF8
+$previousPlaywrightBrowsersPathWasSet = Test-Path Env:PLAYWRIGHT_BROWSERS_PATH
 
 try {
     $ErrorActionPreference = 'Stop'
@@ -19,9 +21,11 @@ try {
 
     $projectRoot = $PSScriptRoot
     $localTemp = Join-Path $projectRoot '.tmp'
+    $localBrowsers = Join-Path $projectRoot '.local\ms-playwright'
     New-Item -ItemType Directory -Path $localTemp -Force | Out-Null
     $env:TEMP = $localTemp
     $env:TMP = $localTemp
+    $env:PLAYWRIGHT_BROWSERS_PATH = $localBrowsers
 
     $pythonCommand = Get-Command python -ErrorAction SilentlyContinue
     if ($null -eq $pythonCommand) {
@@ -72,6 +76,12 @@ try {
         throw 'Dependency installation failed. Check package-index access and run setup again.'
     }
 
+    Write-Host 'Installing the Playwright Chromium browser into .local\ms-playwright...'
+    & $venvPython -m playwright install chromium
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Chromium installation failed. Check access to the Playwright browser download host and run setup again.'
+    }
+
     $previousPythonPath = $env:PYTHONPATH
     $previousPythonPathWasSet = Test-Path Env:PYTHONPATH
     $env:PYTHONPATH = Join-Path $projectRoot 'src'
@@ -95,12 +105,13 @@ try {
     }
 
     Write-Host ''
-    Write-Host 'Local setup complete. OCR and real Mega actions remain unavailable in this phase.'
-    Write-Host 'Start with: .\mega-rpa.ps1 run --mode dry-run --input examples\fictitious_input.json'
+    Write-Host 'Local setup complete. The browser demo uses manual login and one read-only SELECT; real Mega actions remain gated.'
+    Write-Host 'Run the Supabase browser demo with: powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 demo-supabase'
 } finally {
     if ($previousTempWasSet) { $env:TEMP = $previousTemp } else { Remove-Item Env:TEMP -ErrorAction SilentlyContinue }
     if ($previousTmpWasSet) { $env:TMP = $previousTmp } else { Remove-Item Env:TMP -ErrorAction SilentlyContinue }
     if ($previousPythonUtf8WasSet) { $env:PYTHONUTF8 = $previousPythonUtf8 } else { Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue }
+    if ($previousPlaywrightBrowsersPathWasSet) { $env:PLAYWRIGHT_BROWSERS_PATH = $previousPlaywrightBrowsersPath } else { Remove-Item Env:PLAYWRIGHT_BROWSERS_PATH -ErrorAction SilentlyContinue }
     $OutputEncoding = $previousOutputEncoding
     [Console]::OutputEncoding = $previousConsoleEncoding
     $ErrorActionPreference = $previousErrorActionPreference

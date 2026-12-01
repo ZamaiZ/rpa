@@ -7,6 +7,7 @@ Este arquivo separa o que está combinado do que precisa ser demonstrado ou conf
 - Implementada a fundação independente do fluxo: CLI local, estados, configuração segura, SQLite/ledger, trava de instância, leitura de texto de PDF, interface OCR, simulador e mascaramento de logs.
 - `setup.ps1` prepara um ambiente virtual, instala a dependência fixada, cria a configuração local sem sobrescrever arquivo existente e roda `doctor`.
 - O setup foi executado em Python 3.12.10; PyMuPDF 1.28.2 foi instalado no `.venv` e `doctor` retornou `ok: true`.
+- Playwright 1.65.2 e Chromium são adicionados para uma demonstração isolada do Supabase; o login é manual, a consulta é um `SELECT` fixo limitado a 20 linhas e nenhum estado de autenticação ou linha retornada é persistido.
 - O dry-run leu um PDF sintético de uma página; o ledger SQLite está na versão de esquema 2 e guarda somente o hash SHA-256 e a contagem de páginas.
 - O simulador local exibiu cenários concluído e incerto; `status` mostrou modo, estado e última etapa confirmada. `supervised` permaneceu bloqueado, sem ação no Mega.
 - Logs operacionais saem em JSON pelo console; nenhum arquivo de log é guardado enquanto a política de retenção não estiver definida.
