@@ -2,12 +2,36 @@
 
 Este arquivo separa o que está combinado do que precisa ser demonstrado ou confirmado antes de automatizar a rotina no Mega.
 
+## Decisões de 08/12/2026
+
+- Rotina definida: lançamento de AP a partir de medições liberadas.
+- Mega confirmado como área remota em canvas (TSplus 8.85): automação visual com Playwright, OpenCV e OCR local.
+- Período do Follow Up: semana seguinte, de segunda a domingo.
+- Lançamento: o processo completo vai até o "Sim" de exportação; a trava de hierarquia do usuário barra o financeiro, e a nota fica gravada sem financeiro.
+- Nota já existente: não há conferência prévia. Se o Mega avisar que a nota já existe no preenchimento ou no Confirmar, usar a série `-` e seguir.
+- Anexos saem por `\\tsclient\WebFile`.
+- Não há homologação. A demonstração Supabase foi removida.
+- Fluxo de acesso: portal (com CAPTCHA em todo login), painel Remote App, item MegaERP, login do Mega XT.
+- O CAPTCHA é resolvido por uma pessoa. Para a VM sem operador, pedir à Senior um usuário de integração ou liberação do IP.
+
+- Follow-Up: período padrão é a semana que vem; Liberada é filtrada na aba Filtros; exporta todos os anexos e confere o conteúdo. Retenção segue pelo bruto, sinalizada. Vencimento em dia não útil vai para o próximo dia útil.
+- Boleto bancário faz parte do fluxo padrão: um único boleto, com valor igual ao centavo ao da nota e ao da medição. O vencimento é o do boleto e a conta bancária da nota não é exigida. Guia, conta de consumo, comprovante, Pix, valor diferente, mais de um boleto ou dúvida viram exceção.
+- No lançamento: anexar a NF com descrição `nf` e o boleto com descrição `bol`; forma de pagamento sempre eletrônica; com boleto, digitar a linha digitável na aba Boleto.
+
+- Comando `lancar`: fila de uma, N (`--limite`) ou todas (`--todas`); só a SPE que já vem selecionada; o Confirmar após Receber todos grava a nota e a janela fica aberta.
+- Busca em Medições e Documentos: muda só o Campo.
+- Número de nota citado na justificativa diferente da NF baixada: exceção, antes de gravar.
+- Nota menor que a medição com um único item deve ter o valor digitado; fica como exceção até haver exemplo de Quantidade NF e Valor NF.
+- Condição de pagamento "À VISTA". Depois dos anexos, responder Sim a "Grava as alterações efetuadas?".
+
+Pendente: rodar o `lancar` no Orion (ensaio, um boleto, um depósito); confirmar que os arquivos continuam em `\\tsclient\WebFile` até o fim da fila; prints da pergunta final da exportação, da mensagem de nota já existente e de um caso de valor parcial; saber se o Mega pergunta algo ao fechar a nota depois do erro de hierarquia.
+
 ## Estado da fundação local (23/11/2026)
 
 - Implementada a fundação independente do fluxo: CLI local, estados, configuração segura, SQLite/ledger, trava de instância, leitura de texto de PDF, interface OCR, simulador e mascaramento de logs.
 - `setup.ps1` prepara um ambiente virtual, instala a dependência fixada, cria a configuração local sem sobrescrever arquivo existente e roda `doctor`.
 - O setup foi executado em Python 3.12.10; PyMuPDF 1.28.2 foi instalado no `.venv` e `doctor` retornou `ok: true`.
-- Playwright 1.65.2 e Chromium são adicionados para uma demonstração isolada do Supabase; o login é manual, a consulta é um `SELECT` fixo limitado a 20 linhas e nenhum estado de autenticação ou linha retornada é persistido.
+- Playwright 1.65.2 e Chromium operam o navegador.
 - O dry-run leu um PDF sintético de uma página; o ledger SQLite está na versão de esquema 2 e guarda somente o hash SHA-256 e a contagem de páginas.
 - O simulador local exibiu cenários concluído e incerto; `status` mostrou modo, estado e última etapa confirmada. `supervised` permaneceu bloqueado, sem ação no Mega.
 - Logs operacionais saem em JSON pelo console; nenhum arquivo de log é guardado enquanto a política de retenção não estiver definida.
@@ -31,7 +55,7 @@ O setup não muda a política global do PowerShell e não instala Tesseract. Se 
 
 - O escopo é uma rotina fiscal/financeira específica no Mega ERP, acessado pelo Senior Cloud Orion.
 - A automação será desenvolvida em Python e atuará pela interface.
-- A autenticação é manual. Não automatizar login, CAPTCHA ou MFA.
+- Login automático com credenciais do `.env`. Não contornar CAPTCHA ou MFA.
 - O login do Mega/Orion é necessário para construir e validar. Não há exigência automática de usar um computador da Markinvest durante o desenvolvimento.
 - Para operar em ambiente real, usar computador ou VM aprovados com desktop interativo.
 - Não usar APIs do Mega/INMETA, acesso direto ao banco, n8n, BigQuery/Lakehouse ou banking neste MVP.

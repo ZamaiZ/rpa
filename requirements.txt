@@ -1,2 +1,13 @@
 PyMuPDF==1.28.2
 playwright==1.65.2
+numpy==2.5.5
+opencv-python==5.1.0.95
+onnxruntime==1.32.0
+rapidocr-onnxruntime==1.4.4
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.2957
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957
+winrt-Windows.Globalization==4!10.0.28000.2957
+winrt-Windows.Graphics.Imaging==4!10.0.28000.2957
+winrt-Windows.Media.Ocr==4!10.0.28000.2957
+winrt-Windows.Storage.Streams==4!10.0.28000.2957

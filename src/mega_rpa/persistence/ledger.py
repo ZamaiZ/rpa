@@ -127,6 +127,30 @@ class RunLedger:
                 ),
             )
 
+    def record_stage(self, run_id: str, stage: str) -> None:
+        """Note an intention or a fact without changing the status of the run."""
+        now = _now()
+        with open_database(self.database_path) as connection:
+            row = connection.execute("SELECT status FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Execução local não encontrada: {run_id}.")
+            connection.execute("UPDATE runs SET updated_at = ? WHERE run_id = ?", (now, run_id))
+            connection.execute(
+                """INSERT INTO run_events
+                   (run_id, from_status, to_status, stage, confirmed, error_category, occurred_at)
+                   VALUES (?, ?, ?, ?, 0, NULL, ?)""",
+                (run_id, row["status"], row["status"], stage, now),
+            )
+
+    def has_supervised_key(self, key_hash: str) -> bool:
+        """Whether a real run already reserved this business key."""
+        with open_database(self.database_path) as connection:
+            row = connection.execute(
+                "SELECT 1 FROM runs WHERE business_key_hash = ? AND mode = ?",
+                (key_hash, RunMode.SUPERVISED.value),
+            ).fetchone()
+        return row is not None
+
     def add_document_reference(self, run_id: str, file_sha256: str, page_count: int) -> None:
         if len(file_sha256) != 64 or any(character not in "0123456789abcdef" for character in file_sha256):
             raise ValueError("file_sha256 precisa ser SHA-256 hexadecimal em minúsculas.")

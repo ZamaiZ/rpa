@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
@@ -21,7 +22,8 @@ _SECRET_PARTS = (
     "authorization",
     "session",
 )
-_TOP_KEYS = {"environment", "paths", "ocr", "execution"}
+_TOP_KEYS = {"environment", "paths", "ocr", "execution", "orion"}
+_DEFAULT_ORION_URL = "https://orion.seniorcloud.com.br/"
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +41,12 @@ class AppConfig:
     non_production_confirmed: bool
     idempotency_fields: tuple[str, ...]
     required_fields: tuple[str, ...]
+    orion_url: str
+    download_dir: Path
+    env_file: Path
+    extra_holidays: tuple[date, ...] = ()
+    # (name on the invoice, name in the Mega window title): legal name of the customer vs its SPE
+    spe_aliases: tuple[tuple[str, str], ...] = ()
 
     @property
     def supervised_ready(self) -> bool:
@@ -128,11 +136,13 @@ def load_config(path: Path | None = None) -> AppConfig:
     paths = raw.get("paths", {})
     ocr = raw.get("ocr", {})
     execution = raw.get("execution", {})
+    orion = raw.get("orion", {})
     for name, value, allowed in (
         # Accept the unused logs_dir field from the first generated example so
         # setup can preserve a local config across this schema refinement.
         ("paths", paths, {"data_dir", "database", "logs_dir", "input_root"}),
         ("ocr", ocr, {"tesseract_exe", "tessdata", "language"}),
+        ("orion", orion, {"url", "download_dir", "holidays", "spe_aliases"}),
         (
             "execution",
             execution,
@@ -165,7 +175,33 @@ def load_config(path: Path | None = None) -> AppConfig:
     tessdata = _path_value(tessdata_raw, "ocr.tessdata", base) if tessdata_raw else None
     ocr_language = _string(ocr.get("language", "por"), "ocr.language")
 
+    orion_url = _string(orion.get("url", _DEFAULT_ORION_URL), "orion.url")
+    if not orion_url.startswith("https://"):
+        raise ConfigurationError("orion.url deve começar com https://.")
+    download_dir = _path_value(
+        orion.get("download_dir", "~/Downloads/Markinvest-Mega"), "orion.download_dir", base
+    )
+
+    try:
+        extra_holidays = tuple(
+            date.fromisoformat(item) for item in _string_list(orion.get("holidays", []), "orion.holidays")
+        )
+    except ValueError as exc:
+        raise ConfigurationError("orion.holidays deve ter datas no formato AAAA-MM-DD.") from exc
+
+    aliases = orion.get("spe_aliases", {})
+    if not isinstance(aliases, dict) or any(
+        not isinstance(k, str) or not k.strip() or not isinstance(v, str) or not v.strip()
+        for k, v in aliases.items()
+    ):
+        raise ConfigurationError("orion.spe_aliases deve ser um objeto texto -> texto não vazios.")
+
     return AppConfig(
+        spe_aliases=tuple(aliases.items()),
+        extra_holidays=extra_holidays,
+        orion_url=orion_url,
+        download_dir=download_dir,
+        env_file=base / ".env",
         config_path=config_path if config_path is not None and config_path.is_file() else None,
         environment=environment,
         data_dir=data_dir,

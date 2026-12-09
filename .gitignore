@@ -4,3 +4,5 @@
 config.local.json
 __pycache__/
 *.py[cod]
+.env
+__REF_MEGA/

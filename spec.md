@@ -11,7 +11,7 @@ O processo exato do Mega ainda depende do vídeo narrado por quem executa a roti
 
 ## 2. Resultado esperado do MVP
 
-- Abrir e validar a sessão do Mega/Orion após autenticação feita manualmente.
+- Abrir e validar a sessão do Mega/Orion com login automático a partir de credenciais locais.
 - Identificar ou receber o item de trabalho conforme o gatilho que será confirmado no vídeo.
 - Ler os documentos necessários à rotina, extrair texto nativo de PDF e aplicar OCR a páginas digitalizadas quando necessário.
 - Organizar e validar os campos identificados com regras explícitas e rastreáveis.
@@ -19,7 +19,7 @@ O processo exato do Mega ainda depende do vídeo narrado por quem executa a roti
 - Conferir o estado final visível no Mega e registrar o resultado localmente.
 - Interromper o processamento diante de duplicidade, divergência, baixa confiança, sessão expirada ou mudança inesperada na interface.
 
-No fluxo normal, o robô deve concluir as ações previstas sem aprovação humana item a item. A autenticação inicial é manual. Exceções e estados ambíguos exigem intervenção operacional.
+No fluxo normal, o robô deve concluir as ações previstas sem aprovação humana item a item. O login é automático; CAPTCHA, se aparecer, é resolvido por uma pessoa. Exceções e estados ambíguos exigem intervenção operacional.
 
 ## 3. Escopo
 
@@ -38,7 +38,7 @@ No fluxo normal, o robô deve concluir as ações previstas sem aprovação huma
 
 ### Fora do MVP
 
-- Login automático, armazenamento de senha, contorno de CAPTCHA ou MFA.
+- Contorno de CAPTCHA ou MFA. (Desde 08/12/2026 o login é automático, com senhas somente no `.env` local.)
 - APIs do Mega ou do INMETA, endpoints internos, acesso direto ao banco de dados ou engenharia reversa.
 - INMETA, BigQuery/Lakehouse, n8n, webhooks e integração com outros sistemas.
 - Notas fiscais de materiais e serviços como processo completo, salvo a rotina específica que o vídeo vier a delimitar.
@@ -71,7 +71,7 @@ Uma única interface de automação abstrai as interações com o Mega:
 - **Caminho preferencial:** Playwright com seletores semânticos e verificações de estado, se a tela disponibilizar DOM acessível de forma suportada.
 - **Alternativa:** automação visual com PyAutoGUI e OpenCV, se o Orion renderizar a aplicação como área remota/canvas ou se os controles não forem expostos ao navegador.
 - A escolha deve sair de uma prova de viabilidade, não de preferência antecipada.
-- Não usar coordenadas absolutas como seletor principal. Se forem inevitáveis, fixar resolução, escala, posição da janela e checkpoints visuais.
+- Decisão de 2026-12-09: a tela do Mega é imutável, então coordenadas calibradas (`.local/coords.local.json`, por tamanho de área remota) são o caminho principal; template/OCR é fallback e calibração (a posição achada por visão é gravada para a próxima vez). Se a área remota tiver tamanho diferente do calibrado, o robô para e pede recalibração. Cada ação (alvo, origem, destino, distância, tempo, fonte) vai para `acoes.jsonl` e aparece na tela como overlay. Passos que gravam dados mantêm as guardas existentes.
 - Confirmar cada ação relevante pela leitura do estado posterior. Um clique enviado não é prova de que a ação foi concluída.
 
 ### 5.3 Leitura documental
@@ -113,7 +113,7 @@ Uma chave idempotente deve combinar os identificadores estáveis que forem confi
 
 ## 6. Fluxo operacional conceitual
 
-1. Operador abre o ambiente aprovado, acessa o Mega e conclui login/CAPTCHA/MFA manualmente.
+1. O robô faz o login no Orion e no Mega. Se houver CAPTCHA, o operador resolve.
 2. O robô verifica se a tela e a sessão esperadas estão disponíveis.
 3. O gatilho seleciona o item conforme regra a confirmar: seleção manual, fila/tela do Mega ou pasta autorizada.
 4. A automação identifica os documentos disponíveis e extrai os campos definidos.
@@ -127,7 +127,7 @@ Uma chave idempotente deve combinar os identificadores estáveis que forem confi
 ## 7. Requisitos funcionais
 
 - **RF-01:** iniciar em modo explícito (diagnóstico, simulação ou execução supervisionada).
-- **RF-02:** exigir sessão autenticada manualmente; detectar sessão expirada.
+- **RF-02:** autenticar com credenciais locais, enviando cada senha uma vez; detectar sessão expirada.
 - **RF-03:** suportar a fonte de item/documento que for confirmada na descoberta.
 - **RF-04:** extrair texto de PDF e acionar OCR local quando apropriado.
 - **RF-05:** produzir campos tipados e normalizados com rastreabilidade até a fonte.
@@ -145,7 +145,7 @@ Uma chave idempotente deve combinar os identificadores estáveis que forem confi
 - Falhar fechado: na dúvida, não gravar.
 - Uma sessão e um worker por vez.
 - Segredos somente fora do repositório, por gerenciador aprovado ou configuração local ignorada pelo Git.
-- Não persistir senha de Mega.
+- Não persistir senha do Mega fora do `.env` local.
 - OCR e processamento documental locais por padrão.
 - Código modular, tipado onde agrega segurança, com dependências fixadas e logs estruturados.
 - Recuperação explícita após queda, travamento de tela ou encerramento do processo.
@@ -154,7 +154,7 @@ Uma chave idempotente deve combinar os identificadores estáveis que forem confi
 
 ## 9. Segurança e privacidade
 
-- Não armazenar credenciais nem tentar automatizar autenticação.
+- Armazenar credenciais somente no `.env` local, ignorado pelo Git, e nunca registrá-las em log.
 - Não contornar controles de acesso, CAPTCHA, MFA, políticas de sessão ou proteção do Orion.
 - Usar apenas conta e ambiente formalmente autorizados.
 - Restringir a pasta de trabalho e a base SQLite ao usuário operador.
@@ -179,7 +179,7 @@ O MVP será aceito quando:
 
 ## 11. Decisões ainda necessárias
 
-Ver a lista detalhada em docs/DECISOES_E_PENDENCIAS.md. As decisões críticas são: rotina e gatilho exatos, origem de documentos, campos, chave de duplicidade, pós-condições de cada ação, interface técnica disponível, ambiente de teste e regra de aceite.
+Ver a lista detalhada em DECISOES_E_PENDENCIAS.md. As decisões críticas são: rotina e gatilho exatos, origem de documentos, campos, chave de duplicidade, pós-condições de cada ação, interface técnica disponível, ambiente de teste e regra de aceite.
 
 ## 12. Referências técnicas
 

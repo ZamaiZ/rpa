@@ -70,7 +70,7 @@ try {
     }
 
     New-Item -ItemType Directory -Path (Join-Path $projectRoot '.local') -Force | Out-Null
-    Write-Host 'Installing the pinned dependency into .venv...'
+    Write-Host 'Installing the pinned dependencies into .venv...'
     & $venvPython -m pip install -r (Join-Path $projectRoot 'requirements.txt')
     if ($LASTEXITCODE -ne 0) {
         throw 'Dependency installation failed. Check package-index access and run setup again.'
@@ -105,8 +105,10 @@ try {
     }
 
     Write-Host ''
-    Write-Host 'Local setup complete. The browser demo uses manual login and one read-only SELECT; real Mega actions remain gated.'
-    Write-Host 'Run the Supabase browser demo with: powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 demo-supabase'
+    if (-not (Test-Path -LiteralPath (Join-Path $projectRoot '.env') -PathType Leaf)) {
+        Copy-Item -LiteralPath (Join-Path $projectRoot '.env.example') -Destination (Join-Path $projectRoot '.env')
+    }
+    Write-Host 'Local setup complete. Fill in .env, then run: powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 orion-probe'
 } finally {
     if ($previousTempWasSet) { $env:TEMP = $previousTemp } else { Remove-Item Env:TEMP -ErrorAction SilentlyContinue }
     if ($previousTmpWasSet) { $env:TMP = $previousTmp } else { Remove-Item Env:TMP -ErrorAction SilentlyContinue }

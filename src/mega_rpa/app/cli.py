@@ -5,13 +5,13 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import shutil
 import sys
 from pathlib import Path
 from typing import Sequence
 
 from ..adapters.mega.simulated import SimulationScenario
 from ..config import AppConfig, load_config
+from ..credentials import missing_credentials
 from ..documents.pdf import extract_pdf
 from ..domain.models import RunMode
 from ..errors import ConfigurationError, DocumentError, MegaRpaError
@@ -23,7 +23,7 @@ from .service import Application
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="mega-rpa", description="Fundação local e simulada do robô Mega.")
+    parser = argparse.ArgumentParser(prog="mega-rpa", description="Robô de lançamento de AP no Mega.")
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR"))
     commands = parser.add_subparsers(dest="command", required=True)
@@ -37,11 +37,24 @@ def _parser() -> argparse.ArgumentParser:
     simulate = commands.add_parser("simulate", help="Executa cenário exclusivamente fictício.")
     simulate.add_argument("--scenario", required=True, choices=tuple(item.value for item in SimulationScenario))
 
-    commands.add_parser("demo-supabase", help="Demonstra navegação web e uma consulta SELECT limitada.")
-    commands.add_parser(
-        "clear-supabase-session",
-        help="Remove o perfil local persistente da sessão Supabase após confirmação.",
-    )
+    commands.add_parser("orion-probe", help="Prova técnica acompanhada no Orion, sem gravar no Mega.")
+
+    follow = commands.add_parser("follow-up", help="Baixa os anexos das medições liberadas e confere, sem gravar.")
+    follow.add_argument("--inicio", help="DD/MM/AAAA (padrão: segunda da semana que vem)")
+    follow.add_argument("--fim", help="DD/MM/AAAA (padrão: domingo da semana que vem)")
+    follow.add_argument("--limite", type=int, help="Máximo de medições exportadas nesta execução")
+
+    launch = commands.add_parser("lancar", help="Lança APs de medições no Mega (grava de verdade).")
+    amount = launch.add_mutually_exclusive_group()
+    amount.add_argument("--limite", type=int, default=1, help="Quantas medições processar (padrão: 1)")
+    amount.add_argument("--todas", action="store_true", help="Todas as medições aptas do período")
+    launch.add_argument("--medicao", help="Número da medição (padrão: a primeira apta)")
+    launch.add_argument("--ate", choices=("itens",), help="Ensaio: para antes de gravar e cancela")
+    launch.add_argument("--inicio", help="DD/MM/AAAA (padrão: segunda da semana que vem)")
+    launch.add_argument("--fim", help="DD/MM/AAAA (padrão: domingo da semana que vem)")
+
+    analyze = commands.add_parser("analisar", help="Confere anexos já baixados, sem abrir o Mega.")
+    analyze.add_argument("pasta", nargs="?", type=Path, help="Pasta do período (padrão: a mais recente)")
 
     status = commands.add_parser("status", help="Lista metadados das execuções locais.")
     status.add_argument("--limit", type=int, default=50)
@@ -55,6 +68,21 @@ def _ocr_status(config: AppConfig) -> dict[str, object]:
         "engine_configured": config.tesseract_exe is not None and config.tessdata is not None,
         "language": config.ocr_language,
         "reason": "o adaptador OCR ainda não foi implementado; configurar Tesseract não habilita PDFs escaneados",
+    }
+
+
+def _windows_ocr_status() -> dict[str, object]:
+    """Optional: without it the screen is still read, only many times slower."""
+    try:
+        from ..adapters.mega import winocr
+    except ImportError:
+        return {"available": False}
+    if winocr.available():
+        return {"available": True, "language": winocr.LANGUAGE}
+    return {
+        "available": False,
+        "reason": f"faltam os pacotes winrt ou o OCR do Windows em {winocr.LANGUAGE}; "
+        "o robô usa o leitor lento",
     }
 
 
@@ -81,11 +109,18 @@ def _doctor(config: AppConfig) -> tuple[dict[str, object], int]:
     browser = _browser_status()
     ocr = _ocr_status(config)
     report = {
-        "ok": python_supported and pymupdf_installed and browser["playwright_installed"] and browser["chromium_installed"],
+        "ok": python_supported and pymupdf_installed and all(
+            importlib.util.find_spec(name) is not None for name in ("cv2", "rapidocr_onnxruntime")
+        ) and browser["playwright_installed"] and browser["chromium_installed"],
         "python": {"version": ".".join(map(str, sys.version_info[:3])), "supported": python_supported},
         "pymupdf": {"installed": pymupdf_installed},
         "browser": browser,
         "ocr": ocr,
+        "vision": {
+            **{name: importlib.util.find_spec(name) is not None for name in ("cv2", "rapidocr_onnxruntime")},
+            "windows_ocr": _windows_ocr_status(),
+        },
+        "orion": {"url": config.orion_url, "missing_credentials": missing_credentials(config.env_file)},
         "configuration": {
             "path": str(config.config_path) if config.config_path else None,
             "loaded": config.config_path is not None,
@@ -104,31 +139,6 @@ def _doctor(config: AppConfig) -> tuple[dict[str, object], int]:
 
 def _load_item(config: AppConfig, input_path: Path):
     return JsonFixtureIntake(config.input_root).load(input_path)
-
-
-def _clear_supabase_session(profile_directory: Path) -> int:
-    if profile_directory.is_symlink():
-        raise ConfigurationError("O caminho do perfil é um link; não será removido.")
-    if not profile_directory.exists():
-        print("Nenhum perfil de sessão Supabase salvo.")
-        return 0
-    if not profile_directory.is_dir():
-        raise ConfigurationError("O caminho do perfil existe, mas não é uma pasta.")
-
-    try:
-        answer = input(
-            "Isso removerá somente o perfil local Supabase e exigirá novo login GitHub/MFA. "
-            "Confirma? [s/N] "
-        )
-    except EOFError:
-        answer = ""
-    if answer.strip().lower() not in {"s", "sim"}:
-        print("Cancelado; o perfil da sessão foi preservado.")
-        return 0
-
-    shutil.rmtree(profile_directory)
-    print("Perfil local removido. A próxima demo solicitará login GitHub/MFA.")
-    return 0
 
 
 def _document_summary(item) -> tuple[list[str], list[dict[str, object]], list[tuple[str, int]]]:
@@ -175,18 +185,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return exit_code
 
-        if args.command == "demo-supabase":
-            from ..demos.supabase_catalog_media import run_demo
+        if args.command == "orion-probe":
+            from .orion_probe import run_probe
 
             with InstanceLock(config.data_dir / "instance.lock"):
-                run_demo()
+                run_probe(config)
             return 0
 
-        if args.command == "clear-supabase-session":
-            from ..browser.profile import supabase_profile_directory
+        if args.command == "follow-up":
+            from .follow_up import run_command
 
             with InstanceLock(config.data_dir / "instance.lock"):
-                return _clear_supabase_session(supabase_profile_directory())
+                return run_command(config, args.inicio, args.fim, args.limite)
+
+        if args.command == "lancar":
+            from .launch import run_command as run_launch
+
+            with InstanceLock(config.data_dir / "instance.lock"):
+                limit = None if args.todas else args.limite
+                return run_launch(config, args.inicio, args.fim, limit, args.medicao, args.ate)
+
+        if args.command == "analisar":
+            from .analyze import run_analysis
+
+            return run_analysis(config, args.pasta)
 
         if args.command == "status":
             if args.limit < 1 or args.limit > 500:

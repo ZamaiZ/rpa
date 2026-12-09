@@ -2,51 +2,188 @@
 
 ## 1. Instalar
 
-Requisitos: Windows, Python 3.11–3.14 disponível como `python` e acesso ao índice de pacotes na primeira instalação.
-
-Abra o PowerShell na pasta do projeto e rode:
+Requisitos: Windows, Python 3.11 a 3.14 disponível como `python` e acesso à internet na primeira instalação.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\setup.ps1
 ```
 
-O setup cria `.venv`, instala `requirements.txt`, baixa o Chromium compatível para `.local/ms-playwright`, copia `config.example.json` para `config.local.json` sem sobrescrever um arquivo existente, cria `.local` e executa `doctor`. A primeira instalação do Chromium precisa de internet e algumas centenas de MB livres. Não precisa instalar Tesseract nesta versão. O script restaura as variáveis e a codificação do PowerShell ao terminar e não muda a política global.
+O setup cria `.venv`, instala `requirements.txt`, baixa o Chromium para `.local/ms-playwright`, cria `config.local.json` e `.env` sem sobrescrever arquivos existentes e roda `doctor`.
 
-## 2. Confirmar
+## 2. Preencher as credenciais
 
-O setup termina com `ok: true` quando encontra Python suportado, PyMuPDF, Playwright e Chromium. Para repetir o diagnóstico:
+Abra o arquivo `.env` e preencha:
+
+| Variável | Login |
+|---|---|
+| `MEGA_PORTAL_USER`, `MEGA_PORTAL_PASSWORD` | Portal Orion (primeira tela) |
+| `MEGA_APP_USER`, `MEGA_APP_PASSWORD` | Mega XT (dentro da área remota) |
+
+O `.env` é ignorado pelo Git. Não coloque senhas em `config.local.json`.
+
+## 3. Conferir
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 doctor
 ```
 
-`ocr.available` permanece `false`: o adaptador OCR ainda não foi implementado. PDFs escaneados ficam pendentes. Páginas com texto nativo também ficam pendentes até Gate 0 definir os campos que comprovam suficiência.
+`orion.missing_credentials` deve estar vazio.
 
-## 3. Demonstração web no Supabase
+## 4. Prova técnica no Orion (`orion-probe`)
 
-Execute:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 demo-supabase
-```
-
-O Chromium usa um perfil dedicado em `%LOCALAPPDATA%\Markinvest\SupabaseBrowserProfile`, fora do workspace. No primeiro uso, conclua o login pelo GitHub e aprove o MFA no aplicativo móvel. A demo aguarda automaticamente até cinco minutos o retorno ao painel, primeiro na aba original e depois nas outras abas do mesmo Chromium; não pressione Enter durante o login. A sessão fica no perfil para as próximas execuções. Se estiver válida, a demo pula o login; se expirar ou for revogada, pedirá autenticação novamente. A ferramenta navega até SQL Editor; se aparecer o aviso “Snippets no longer save automatically”, confirma “Understood” automaticamente. Depois preenche e envia somente:
-
-```sql
-SELECT id, path, poster_path, name
-FROM public.catalog_media
-LIMIT 20;
-```
-
-O projeto está marcado como produção; o comando tem a consulta fixa acima e não executa escrita. Os resultados ficam no navegador e não são gravados em arquivo, log ou SQLite. Ao fechar a janela, o perfil de autenticação continua salvo localmente. Trate essa pasta como dado sensível e não a copie nem compartilhe. Para apagá-la e exigir novo login, execute:
+Antes de rodar, salve e feche o que estiver aberto no Mega: o login do robô pode derrubar sua sessão.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 clear-supabase-session
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 orion-probe
 ```
 
-O comando pede confirmação e remove somente o perfil da demo. Isso apaga o estado local, mas não revoga uma sessão no servidor Supabase/GitHub. Pressione Enter no PowerShell após conferir a grade para encerrar a sessão.
+O robô abre um Chromium próprio e segue esta ordem:
 
-## 4. Usar os fluxos locais
+1. Preenche o login do portal Orion.
+2. **Você resolve o CAPTCHA** na janela do navegador. O terminal avisa e espera até 5 minutos.
+3. No painel Remote App, clica uma vez em **MegaERP**.
+4. Preenche o login do Mega XT.
+5. Em `Bem-vindo`, captura a tela e passa a aceitar comandos.
+
+Cada senha é enviada uma única vez por execução. A janela abre maximizada; não redimensione durante a execução.
+
+Se o endereço do portal for outro, altere `orion.url` em `config.local.json`. Para configurações criadas antes desta versão, copie a seção `orion` de `config.example.json`.
+
+### Roteiro da prova
+
+Somente navegação e leitura. Não confirme nem grave nada no Mega.
+
+| Passo | Comando | O que conferir |
+|---|---|---|
+| Ver a tela | `ver` | Textos lidos batem com a tela |
+| Favoritos | `icone favoritos` | O menu de favoritos abre |
+| Abrir módulo | `clicar <nome do favorito>` | Follow Up de Medições abre |
+| Acentos | clique num campo de busca e use `digitar ação ÁÉ` | O texto aparece correto. Apague depois |
+| Área de transferência | selecione um texto no Mega, `tecla Control+C`, `area` | O texto aparece no terminal |
+| Download | abra Anexos, Exportar, salve em `\\tsclient\WebFile` | O arquivo chega em `Downloads\Markinvest-Mega` |
+| Exportar tabela | Outros, Exportação, salve em `\\tsclient\WebFile` | Anote o formato gerado |
+| Envio | `enviar C:\caminho\teste.txt` | O arquivo aparece em `\\tsclient\WebFile` |
+
+As ações que o comando não cobre podem ser feitas com o mouse na janela do robô. Depois, rode `ver` para registrar a tela.
+
+As capturas ficam em `.local\orion-probe\`. Elas contêm dados reais da empresa: não compartilhe fora do projeto e apague quando não precisar mais.
+
+## 5. Baixar e conferir os anexos (`follow-up`)
+
+Somente leitura: o robô filtra as medições liberadas, pula as que já têm nota, exporta **todos** os anexos e confere o conteúdo. Nunca clica em Confirmar, Inserir ou Excluir.
+
+Primeira vez, com uma medição só:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 follow-up --limite 1
+```
+
+Sem `--limite`, processa o período inteiro. O período padrão é de segunda a domingo da semana que vem. Para outro:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 follow-up --inicio 15/12/2026 --fim 22/12/2026
+```
+
+Não use o mouse nem o teclado na janela do robô durante a execução.
+
+Os arquivos ficam em `Downloads\Markinvest-Mega\<período>\contrato_X_medicao_Y\`, com o `resumo.csv` na pasta do período:
+
+| Situação | Significado |
+|---|---|
+| `baixado` | Todos os anexos exportados |
+| `ja_tem_nota` | A medição já tem nota; nada foi baixado |
+| `sem_anexo` | A medição não tem anexos |
+| `erro` | O robô parou nesta medição |
+
+### Conferência (`conferencia.csv`)
+
+Depois de baixar, o robô lê todos os arquivos, na sua máquina, e grava `conferencia.csv` na pasta do período:
+
+| Resultado | Significado |
+|---|---|
+| `apto_boleto` | Segue o padrão pagando o boleto |
+| `apto_deposito` | Segue o padrão sem boleto, com a conta bancária da nota |
+| `..._conferir_retencao` | Um dos dois acima, mas a nota tem retenção para conferir |
+| `excecao_boleto` | Há boleto, guia ou conta, e algo impede o fluxo padrão |
+| `excecao` | Outro motivo: dúvida, Pix, comprovante, arquivo que não abre, valor ou prestador diferente, NF não reconhecida, sem conta bancária |
+
+A medição segue pelo boleto quando há NF reconhecida e exatamente um boleto bancário, com linha digitável legível e vencimento, e os valores do boleto, da nota e da medição são iguais ao centavo. A mesma linha repetida em páginas ou arquivos conta uma vez. A conta bancária na nota não é exigida.
+
+Continuam exceção: dois boletos diferentes, valor diferente (inclusive boleto pelo líquido), conta de água, luz ou guia, comprovante de pagamento, Pix (inclusive o QR Code impresso no próprio boleto), linha ilegível, e menção a boleto ou código de barras em um arquivo onde a linha não foi lida.
+
+Com boleto, o `vencimento` sai da linha digitável, ajustado para o próximo dia útil; sem boleto, sai da data de pagamento da medição. O CSV traz ainda `linha_digitavel`, `vencimento_original` (o do boleto, sem ajuste), `arquivo_nf` e `arquivo_boleto`.
+
+A coluna `motivos` diz o arquivo e a página. Quando há sinal em uma página, a imagem marcada fica em `evidencias\` na pasta da medição.
+
+Para conferir de novo sem abrir o Mega:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 analisar
+```
+
+Limites: o leitor de NF só entende o DANFSe nacional e a NFS-e da Prefeitura de São Paulo, com texto no PDF. A busca de boleto não é infalível; confira à mão as primeiras rodadas. Em página escaneada deitada ou de cabeça para baixo, a linha pode não ser lida, e a medição vira exceção. O vencimento considera fins de semana, feriados nacionais, Carnaval e Corpus Christi; acrescente os locais em `orion.holidays` (`AAAA-MM-DD`) no `config.local.json`.
+
+O terminal mostra cada passo com o tempo gasto. A captura de cada passo fica em `.local\follow-up\<data-hora>\` (contém dados reais).
+
+Se o robô parar, o navegador continua aberto. Digite `r` para recarregar o código do robô e tentar de novo na mesma sessão, sem novo login nem CAPTCHA. Enter fecha. Medições já baixadas são puladas.
+
+No "Salvar como", o robô navega por cliques (o servidor bloqueia o caminho digitado): Rede, `tsclient`, `WebFile`, pasta `medicao_<número>` (cria se não existir) e Salvar. Se o mesmo arquivo já estiver nessa pasta, de uma tentativa anterior, ele é substituído. Se o servidor responder "Acesso negado", o robô fecha o aviso e tenta de novo: a segunda vez com o mesmo nome, depois com o prefixo `v2_` e `v3_`. Um arquivo salvo assim mantém o prefixo no WebFile e no anexo do Mega; a cópia local fica com o nome original.
+
+Os atalhos usados são `Alt+U` e `D` (Detalhes), `Alt+U` e `N` (Anexos) e `Alt+E` (Exportar). Se um atalho não funcionar no navegador, o robô clica no botão; isso leva alguns segundos a mais.
+
+## 6. Lançar medições (`lancar`)
+
+**Grava de verdade no Mega.** Não há homologação: a nota e os anexos ficam gravados. O financeiro é barrado pela hierarquia do usuário depois do "Sim".
+
+As telas de Medições, Documentos e CPAG foram escritas a partir de prints e ainda não rodaram no Orion. Acompanhe as primeiras execuções.
+
+Primeiro o ensaio, que para antes do primeiro Confirmar, cancela e não grava:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 lancar --ate itens
+```
+
+Depois o lançamento. Comece por uma medição paga por boleto:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 lancar
+```
+
+Sem opção, processa **uma** medição: baixa, confere e lança se estiver apta. Se não estiver, para nela; use `--medicao` ou um limite maior. Para mais:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 lancar --limite 3
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 lancar --todas
+```
+
+Antes de exportar, o robô olha a lista de anexos no Mega. Se nenhuma descrição ou nome de arquivo citar NF (`NF`, `NFS-e`, `DANFE`, `Nota fiscal`...), a medição é desconsiderada: nada é baixado, ela não conta no limite, aparece como `sem_nf` em `resumo.csv` e o print da lista fica em `evidencias\sem_nf.png` na pasta da medição. Listas longas, com rolagem, são sempre exportadas.
+
+O robô baixa e confere os candidatos no Follow-Up e depois faz Medições, Documentos e CPAG de cada apto. `--medicao <número>` restringe a uma; `--inicio` e `--fim` funcionam como no `follow-up`.
+
+A SPE é a que já vem selecionada no Mega; medição de outra SPE fica pendente.
+
+Cada medição vai para `lancamentos.csv`, na pasta do período, com o resultado:
+
+| Resultado | Significado | A fila |
+|---|---|---|
+| `nota_gravada_financeiro_barrado` | caminho normal: hierarquia barrou o financeiro | segue |
+| `ap_<número>` | o financeiro foi gerado; o robô avisa | segue |
+| `pendente` | nada foi gravado; o motivo está na linha | segue |
+| `nota_gravada_sem_financeiro` | conta da nota não cadastrada no fornecedor | segue |
+| `incerto` | tela não reconhecida depois de gravar; confira no Mega | para |
+
+Nota com valor diferente da medição, ou total diferente no "Receber todos", fica pendente: o preenchimento do valor à mão ainda não foi implementado.
+
+Anexos baixados numa execução anterior são reaproveitados quando a medição está apta e o valor e a data de pagamento não mudaram. O ensaio não exporta nada; o lançamento real exporta de novo só a nota e o boleto, porque o WebFile é esvaziado a cada login. Para forçar a exportação completa, mova a pasta da medição para outro lugar.
+
+Se o robô parar, o navegador continua aberto e `r` retoma na etapa que falhou. O que já foi clicado para gravar (Confirmar da nota, Confirmar dos anexos e "Sim") nunca é clicado de novo: o robô só confere a tela. Enter depois de uma gravação registra a execução como `incerto`; confira a nota no Mega. A mesma nota não é lançada de novo por este computador, mesmo que a gravação tenha sido recusada pelo Mega.
+
+Capturas de cada etapa ficam em `.local\lancar\` (contêm dados reais).
+
+## 7. Fluxos locais sem o Mega
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 run --mode dry-run --input examples\fictitious_input.json
@@ -54,20 +191,9 @@ powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 simulate --scenario succ
 powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 status
 ```
 
-O primeiro comando lê somente a amostra fictícia e nunca abre o Mega. `simulate` aceita `success`, `timeout`, `session-expired`, `unexpected-response` e `uncertain`; nenhum cenário acessa o Orion. `status` consulta o SQLite em modo somente leitura. Uma execução real incerta exige conferência manual e não pode ser repetida; um cenário incerto fica identificado como simulado.
-
-## 5. Configuração
-
-Para o uso fictício, não é necessário editar `config.local.json`. Mantenha as opções de escrita desabilitadas. A ferramenta rejeita chaves que pareçam conter senhas, tokens, cookies ou credenciais.
-
-Não habilite `supervised` nem altere os gates. A execução real depende do vídeo e roteiro aprovados (Gate 0), da prova técnica autorizada no Orion sem gravação (Gate 1), da definição da chave idempotente e do adaptador real do Mega. Esses itens não estão implementados nesta fundação.
-
-A demonstração do Supabase valida o ciclo de navegador gerenciado, autenticação manual com perfil persistente, navegação e espera de resultado. Ela não automatiza o Senior Orion nem substitui a prova técnica do Gate 1.
-
 ## Se algo falhar
 
-- `Python was not found`: instale Python 3.11–3.14, marque a opção de adicionar Python ao `PATH` e abra um novo PowerShell.
-- Falha ao instalar dependências: confirme acesso ao índice de pacotes e rode novamente o comando de instalação.
-- `doctor` com `ok: false`: corrija a dependência indicada antes de usar os comandos. Para baixar Chromium, o setup precisa alcançar o CDN do Playwright.
-- `dry-run` pendente: leia `reasons`; OCR e suficiência de documentos não são inferidos nesta fase.
-- Editor SQL não reconhecido: a demonstração para sem repetir a consulta e mantém a janela aberta para inspeção; reporte o detalhe exibido no PowerShell.
+- `Python was not found`: instale o Python marcando a opção de adicionar ao `PATH` e abra um novo PowerShell.
+- `Preencha no arquivo .env`: faltam variáveis no `.env`.
+- `A área remota não abriu`: confira `orion.url`, a senha do portal e se há tela intermediária. O robô não repete o login.
+- `A tela de login do Mega não apareceu` ou `A tela esperada não apareceu`: rode `ver` e envie a captura correspondente.

@@ -5,6 +5,12 @@
     "database": ".local/mega_rpa.sqlite3",
     "input_root": "examples"
   },
+  "orion": {
+    "url": "https://orion.seniorcloud.com.br/",
+    "download_dir": "~/Downloads/Markinvest-Mega",
+    "holidays": [],
+    "spe_aliases": {}
+  },
   "ocr": {
     "tesseract_exe": null,
     "tessdata": null,

@@ -9,6 +9,7 @@ from urllib.parse import urlsplit, urlunsplit
 from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_playwright
 
 from ..errors import BrowserAutomationError
+from ..observability import runlog
 
 
 def _safe_location(url: str) -> str:
@@ -54,12 +55,14 @@ class BrowserSession:
         headless: bool = False,
         timeout_ms: int = 15_000,
         user_data_dir: Path | None = None,
+        maximized: bool = False,
     ) -> None:
         if timeout_ms < 1:
             raise ValueError("timeout_ms precisa ser positivo.")
         self.headless = headless
         self.timeout_ms = timeout_ms
         self.user_data_dir = user_data_dir
+        self.maximized = maximized
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
@@ -70,6 +73,25 @@ class BrowserSession:
         if self._page is None:
             raise BrowserAutomationError("A sessão do navegador ainda não foi iniciada.")
         return self._page
+
+    @property
+    def context(self) -> BrowserContext:
+        if self._context is None:
+            raise BrowserAutomationError("A sessão do navegador ainda não foi iniciada.")
+        return self._context
+
+    def _context_options(self) -> dict[str, object]:
+        if not self.maximized:
+            return {}
+        # The page follows the window, so the remote desktop fills it with no borders.
+        return {"no_viewport": True, "permissions": ["clipboard-read", "clipboard-write"]}
+
+    def _launch_args(self) -> list[str]:
+        if not self.maximized:
+            return []
+        # Scale 1 keeps screenshots pixel-compatible whatever the Windows display scaling is.
+        # Fullscreen (like F11) drops the tab and address bars, so the canvas size is the same on every run.
+        return ["--start-fullscreen", "--force-device-scale-factor=1"]
 
     @property
     def pages(self) -> tuple[Page, ...]:
@@ -85,13 +107,16 @@ class BrowserSession:
                 self._context = self._playwright.chromium.launch_persistent_context(
                     str(self.user_data_dir),
                     headless=self.headless,
+                    args=self._launch_args(),
+                    **self._context_options(),
                 )
                 pages = self._context.pages
                 self._page = pages[0] if pages else self._context.new_page()
             else:
-                self._browser = self._playwright.chromium.launch(headless=self.headless)
-                self._context = self._browser.new_context()
+                self._browser = self._playwright.chromium.launch(headless=self.headless, args=self._launch_args())
+                self._context = self._browser.new_context(**self._context_options())
                 self._page = self._context.new_page()
+            runlog.event("navegador:iniciado", headless=self.headless, perfil=str(self.user_data_dir))
             self._context.set_default_timeout(self.timeout_ms)
             self._page.set_default_navigation_timeout(self.timeout_ms)
             return self
@@ -103,9 +128,11 @@ class BrowserSession:
 
     def open(self, url: str) -> Page:
         if not url.startswith("https://"):
-            raise BrowserAutomationError("O navegador só pode abrir URLs HTTPS nesta demonstração.")
+            raise BrowserAutomationError("O navegador só pode abrir URLs HTTPS.")
         try:
+            runlog.event("navegador:abrir", url=_safe_location(url))
             self.page.goto(url, wait_until="domcontentloaded")
+            runlog.event("navegador:aberto", url=_safe_location(self.page.url))
         except Exception as exc:
             page_state = "aba fechada"
             if not self.page.is_closed():
@@ -117,6 +144,7 @@ class BrowserSession:
         return self.page
 
     def close(self) -> None:
+        runlog.event("navegador:fechando")
         for resource in (self._context, self._browser):
             if resource is not None:
                 try:

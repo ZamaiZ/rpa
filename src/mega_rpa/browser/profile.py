@@ -13,8 +13,8 @@ def _is_link_or_junction(path: Path) -> bool:
     return path.is_symlink() or (is_junction is not None and is_junction())
 
 
-def supabase_profile_directory() -> Path:
-    """Return the dedicated Supabase Chromium profile under Windows LocalAppData."""
+def orion_profile_directory() -> Path:
+    """Return the dedicated Orion Chromium profile under Windows LocalAppData."""
     local_app_data = os.environ.get("LOCALAPPDATA")
     if not local_app_data:
         raise BrowserAutomationError(
@@ -39,7 +39,7 @@ def supabase_profile_directory() -> Path:
             "A pasta local Markinvest não está diretamente dentro de LOCALAPPDATA; o perfil não será usado."
         )
 
-    profile_directory = resolved_app_directory / "SupabaseBrowserProfile"
+    profile_directory = resolved_app_directory / "OrionBrowserProfile"
     resolved_profile_directory = profile_directory.resolve()
     if (
         _is_link_or_junction(profile_directory)
@@ -47,6 +47,6 @@ def supabase_profile_directory() -> Path:
         or resolved_profile_directory.parent != resolved_app_directory
     ):
         raise BrowserAutomationError(
-            "A pasta do perfil aponta para outro local; o perfil não será usado nem removido."
+            "A pasta do perfil aponta para outro local; o perfil não será usado."
         )
     return profile_directory
