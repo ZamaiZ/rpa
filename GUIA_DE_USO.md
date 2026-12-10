@@ -191,6 +191,33 @@ powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 simulate --scenario succ
 powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 status
 ```
 
+## 8. Painel web (`ui`)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\mega-rpa.ps1 ui
+```
+
+Abre `http://localhost:8765` (só aceita acesso local). No painel você:
+
+- escolhe a semana de pagamento (padrão: a que vem, segunda a domingo; setas ±semana e calendário para qualquer intervalo) e a quantidade de medições;
+- inicia `lancar`, `follow-up`, `analisar` ou uma simulação. `lancar` pede confirmação, porque grava no Mega real;
+- acompanha ao vivo etapas, eventos, console e prints. CAPTCHA, "retomar/fechar" e o fim da execução viram avisos e botões na tela, no lugar do `input()` do terminal;
+- usa **Parar com segurança**: o robô termina no próximo ponto seguro e, se uma nota estava sendo gravada, ela fica `incerto`. **Encerrar à força** só se isso travar;
+- revisa o histórico (logs, capturas, CSVs, ações), edita `config.local.json` e vê o diagnóstico.
+
+O painel nunca lê nem grava senhas: elas continuam só no `.env`. O robô roda como processo separado e continua exigindo a janela do navegador visível; não mexa nela durante a execução. Só uma execução por vez.
+
+Opções: `--port 8766` muda a porta; `--no-open` não abre o navegador sozinho. O front já vem compilado em `src\mega_rpa\ui\dist`. Para alterá-lo (precisa de Node):
+
+```powershell
+cd ui
+npm install
+npm run dev      # http://localhost:5173, com proxy para o painel em :8765
+npm run build    # recompila para src\mega_rpa\ui\dist
+```
+
+Dados fictícios para ver o painel cheio: `python -m mega_rpa.ui.demo_seed` (e `--clean` para apagar).
+
 ## Se algo falhar
 
 - `Python was not found`: instale o Python marcando a opção de adicionar ao `PATH` e abra um novo PowerShell.

@@ -39,6 +39,7 @@ from ..errors import (
     ScreenError,
 )
 from ..persistence.ledger import RunLedger, make_idempotency_key
+from . import control
 from .follow_up import _period, _Recorder
 
 
@@ -92,6 +93,7 @@ def run_steps(
 ) -> None:
     for step in sequence:
         if step.name not in state.done:
+            control.raise_if_stopped()
             print(f"Etapa: {step.name}")
             runlog.set_context(etapa=step.name, tentativa=None)
             screen.stage = step.name
@@ -110,6 +112,8 @@ def _run_step(screen, state: State, step: Step, ledger: RunLedger) -> None:
     Once a click that writes in Mega was made, nothing is retried: the operator decides.
     """
     for attempt in range(1, ATTEMPTS + 1):
+        if step.name not in state.intended:
+            control.raise_if_stopped()
         runlog.set_context(tentativa=attempt)
         attempt_started = time.monotonic()
         runlog.event("tentativa:inicio", de=ATTEMPTS, ja_gravou=step.name in state.intended)
@@ -366,7 +370,10 @@ def run_command(
             runlog.error("login:falhou", exc)
             runlog.finish()
             print(f"\aParei no login: {safe_browser_error_detail(exc)}")
-            input("Confira a janela do navegador e pressione Enter para fechar. ")
+            _wait_enter(
+                "Confira a janela do navegador e pressione Enter para fechar. ",
+                (("", "Fechar"),), alert=True,
+            )
             return 2
 
         queue: list = []
@@ -419,7 +426,10 @@ def run_command(
             writing = state is not None and state.run_id is not None and not state.finished
             if writing:
                 print("Já houve gravação no Mega nesta nota. r retoma sem repetir o que gravou.")
-            answer = _wait_enter("[r] retomar sem novo login, [Enter] fechar: ").strip().lower()
+            answer = _wait_enter(
+                "[r] retomar sem novo login, [Enter] fechar: ",
+                (("r", "Retomar sem novo login"), ("", "Fechar")), alert=True,
+            ).strip().lower()
             runlog.event("operador:resposta", resposta=answer or "fechar")
             if answer != "r":
                 if writing:
@@ -443,8 +453,5 @@ def run_command(
                 print(f"Não consegui recarregar o código: {safe_browser_error_detail(exc)}")
 
 
-def _wait_enter(prompt: str) -> str:
-    try:
-        return input(prompt)
-    except (EOFError, KeyboardInterrupt):
-        return ""
+def _wait_enter(prompt: str, options: tuple[tuple[str, str], ...] = (("", "Fechar"),), *, alert: bool = False) -> str:
+    return control.ask(prompt, options, alert=alert)

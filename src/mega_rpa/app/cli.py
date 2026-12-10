@@ -56,6 +56,10 @@ def _parser() -> argparse.ArgumentParser:
     analyze = commands.add_parser("analisar", help="Confere anexos já baixados, sem abrir o Mega.")
     analyze.add_argument("pasta", nargs="?", type=Path, help="Pasta do período (padrão: a mais recente)")
 
+    panel = commands.add_parser("ui", help="Abre o painel web local (localhost).")
+    panel.add_argument("--port", type=int, default=8765)
+    panel.add_argument("--no-open", action="store_true", help="Não abre o navegador sozinho")
+
     status = commands.add_parser("status", help="Lista metadados das execuções locais.")
     status.add_argument("--limit", type=int, default=50)
     return parser
@@ -177,6 +181,10 @@ def _document_summary(item) -> tuple[list[str], list[dict[str, object]], list[tu
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "ui":
+        from ..ui.server import serve
+
+        return serve(args.port, not args.no_open, args.config)
     try:
         config = load_config(args.config)
         configure_logging(args.log_level)

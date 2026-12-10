@@ -65,6 +65,7 @@ def portal_login(
                     submitted = True
                     runlog.event("login:portal_preenchido_e_enviado", url=str(session.page.url).split("?")[0])
                     button.click()
+                    runlog.event("captcha:aguardando", timeout_s=timeout_seconds)
                     # "\a" rings the terminal bell so the operator comes to solve the CAPTCHA.
                     print(
                         "\aLogin do portal Orion enviado. RESOLVA O CAPTCHA na janela do navegador "

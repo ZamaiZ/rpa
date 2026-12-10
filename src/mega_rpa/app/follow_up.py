@@ -28,6 +28,7 @@ from ..config import AppConfig
 from ..credentials import load_credentials
 from ..documents.review import review_period
 from ..errors import ConfigurationError
+from . import control
 
 
 def _period(start: str | None, end: str | None) -> tuple[date, date]:
@@ -55,6 +56,8 @@ class _Recorder:
         self.last = time.monotonic()
 
     def __call__(self, name: str) -> None:
+        if name != "erro":
+            control.raise_if_stopped()
         self.count += 1
         elapsed, self.last = time.monotonic() - self.last, time.monotonic()
         readings = vision.take_timings()
@@ -87,7 +90,10 @@ def run_command(config: AppConfig, start: str | None, end: str | None, limit: in
             screen.wait_stable()
         except Exception as exc:
             print(f"\aParei no login: {safe_browser_error_detail(exc)}")
-            input("Confira a janela do navegador e pressione Enter para fechar. ")
+            control.ask(
+                "Confira a janela do navegador e pressione Enter para fechar. ",
+                (("", "Fechar"),), alert=True,
+            )
             return 2
 
         while True:
@@ -109,10 +115,10 @@ def run_command(config: AppConfig, start: str | None, end: str | None, limit: in
                 record("erro")
             print(f"Capturas em {run_folder}")
             print(screen.actions.summary())
-            try:
-                answer = input("[r] tentar de novo sem novo login, [Enter] fechar: ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                answer = ""
+            answer = control.ask(
+                "[r] tentar de novo sem novo login, [Enter] fechar: ",
+                (("r", "Tentar de novo sem novo login"), ("", "Fechar")), alert=True,
+            ).strip().lower()
             if answer != "r":
                 return code
             try:
