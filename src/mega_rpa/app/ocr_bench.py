@@ -53,6 +53,22 @@ def _timed(read):
     return boxes, time.perf_counter() - started
 
 
+def _rapidocr_only(images: list[Path]) -> int:
+    """Per screenshot: seconds, labels and values found. Compare the totals with a Windows run."""
+    print("OCR do Windows indisponível: medindo só o RapidOCR (motor único fora do Windows).")
+    total, label_count, value_count = 0.0, 0, 0
+    for path in images:
+        image = cv2.imread(str(path))
+        boxes, took = _timed(lambda: vision.read_screen(image))
+        total += took
+        label_count += len(_labels(boxes))
+        value_count += len(_values(boxes))
+        print(f"  {path.parent.name}/{path.name}: {took:.1f}s, {len(_labels(boxes))} rótulos, {len(_values(boxes))} valores")
+    count = len(images)
+    print(f"{count} capturas; tempo médio {total / count:.2f}s; rótulos {label_count}; valores {value_count}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("pastas", nargs="+", type=Path)
@@ -60,13 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--detalhes", action="store_true", help="mostra o que só um motor leu")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
-    if not winocr.available():
-        print(f"OCR do Windows indisponível (pacotes winrt ou idioma {winocr.LANGUAGE}).")
-        return 1
     images = sorted(path for folder in args.pastas for path in folder.rglob("*.png"))[:: args.cada]
     if not images:
         print("Nenhuma captura encontrada.")
         return 1
+    if not winocr.available():
+        # Linux/Docker: RapidOCR is the only engine, so report what it reads and how long it takes.
+        return _rapidocr_only(images)
 
     seconds = [0.0, 0.0]
     totals = {"rótulos": [0, 0, 0], "valores": [0, 0, 0]}  # both, only fast, only accurate
