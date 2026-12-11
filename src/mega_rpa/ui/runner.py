@@ -120,6 +120,7 @@ class Runner:
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONUNBUFFERED"] = "1"  # the console must show each line as it is printed, not at exit
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.root / "src"), os.environ.get("PYTHONPATH", "")]))
         env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(self.root / ".local" / "ms-playwright"))
         env[control.CONTROL_ENV] = str(self.control_dir)
@@ -136,7 +137,7 @@ class Runner:
                 control.WORKER_STATE,
             ):
                 (self.control_dir / name).unlink(missing_ok=True)
-            command = [sys.executable, "-X", "utf8", "-m", "mega_rpa"]
+            command = [sys.executable, "-u", "-X", "utf8", "-m", "mega_rpa"]
             if self.config_path is not None:
                 command += ["--config", str(self.config_path)]
             command += args
@@ -209,6 +210,10 @@ class Runner:
             with self._lock:
                 job.seq += 1
                 job.console.append({"n": job.seq, "t": round(time.time() - job.started, 2), "texto": text})
+            try:  # echo to the terminal that runs the panel
+                print(f"[robô] {text}", flush=True)
+            except (OSError, UnicodeError):
+                pass
         job.process.wait()
         with self._lock:
             job.exit_code = job.process.returncode
@@ -358,6 +363,7 @@ class Runner:
                 ),
                 "sessao": job.session_id,
                 "pergunta": question,
+                "puladas": control.read_skipped(self.control_dir),
                 "parada_pedida_em": job.stop_requested,
                 "console": [line for line in job.console if line["n"] > console_after],
                 "console_ultimo": job.seq,

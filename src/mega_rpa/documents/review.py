@@ -18,7 +18,7 @@ from ..adapters.mega.vision import normalize
 from ..observability import runlog
 from ..domain.due_date import next_business_day
 from .boleto import BAD_DIGITS, BOLETO, DUVIDA, GUIA, NAMED_SLIP, Finding, decode_bank_line, scan_file
-from .nfse import Invoice, parse_money, read_invoice
+from .nfse import Hints, Invoice, parse_money, read_invoice
 
 
 MANIFEST = "medicao.json"
@@ -56,14 +56,14 @@ def _same_provider(invoice: Invoice, supplier: str) -> bool:
     return ours in theirs or theirs in ours or SequenceMatcher(None, ours, theirs).ratio() >= 0.85
 
 
-def _find_invoice(files: list[Path]) -> tuple[Invoice | None, str, str]:
+def _find_invoice(files: list[Path], hints: Hints | None = None) -> tuple[Invoice | None, str, str]:
     """Return the invoice, the name of its file and, without an invoice, why."""
     invoices: dict[tuple[str, str], tuple[Invoice, str]] = {}
     for path in files:
         if path.suffix.casefold() != ".pdf":
             continue
         try:
-            invoice = read_invoice(path)
+            invoice = read_invoice(path, hints)
         except Exception:
             continue
         if invoice is not None:
@@ -73,7 +73,7 @@ def _find_invoice(files: list[Path]) -> tuple[Invoice | None, str, str]:
         return invoice, name, ""
     if invoices:
         return None, "", "há mais de uma nota fiscal nos anexos"
-    return None, "", "não reconheci a NF (só leio o DANFSe nacional e a NFS-e de São Paulo, com texto no PDF)"
+    return None, "", "não consegui ler uma nota fiscal de serviço nos anexos (sem prestador, tomador, número ou valor legíveis)"
 
 
 def _slips(findings: list[Finding]) -> dict[str, list[str]]:
@@ -162,12 +162,17 @@ def review_folder(folder: Path, extra_holidays: Collection[date] = ()) -> Review
         where = finding.file + (f" pág. {finding.page}" if finding.page else "")
         problems.append(f"{finding.kind}: {finding.reason} [{where}]")
 
-    invoice, review.arquivo_nf, why = _find_invoice(files)
-    review.invoice = invoice
     amount = parse_money(review.valor)
+    invoice, review.arquivo_nf, why = _find_invoice(files, Hints(amount, tuple(path.name for path in files)))
+    review.invoice = invoice
     if invoice is None:
         problems.append(why)
     else:
+        runlog.event("conferencia:nota", arquivo=review.arquivo_nf, leitor=invoice.layer or "modelo",
+                     numero=invoice.number, valor=str(invoice.amount), incertos=list(invoice.uncertain))
+        print(f"    nota {invoice.number} lida ({invoice.layer or 'modelo'}): {invoice.provider_name}, {invoice.amount}")
+        if invoice.uncertain:
+            problems.append(f"nota lida com dúvida em: {', '.join(invoice.uncertain)} [{review.arquivo_nf}]")
         if amount is None or amount != invoice.amount:
             problems.append(f"valor da nota {invoice.amount} diferente do valor da medição {review.valor}")
         if not _same_provider(invoice, review.fornecedor):

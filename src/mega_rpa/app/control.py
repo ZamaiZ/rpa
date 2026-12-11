@@ -131,6 +131,45 @@ def read_worker_state(folder: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+SKIPPED = "puladas.json"
+
+
+def read_skipped(folder: Path | None = None) -> list[dict]:
+    """Measurements the robot left aside in this panel session, with the reason (newest last)."""
+    folder = folder or directory()
+    if folder is None:
+        return []
+    try:
+        data = json.loads((folder / SKIPPED).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+
+def _write_skipped(items: list[dict]) -> None:
+    folder = directory()
+    if folder is not None:
+        folder.mkdir(parents=True, exist_ok=True)
+        _write_atomic(folder / SKIPPED, items)
+
+
+def record_skipped(
+    medicao: str, contrato: str, nota: str, motivo: str, inicio: str, fim: str,
+) -> None:
+    """Remember one measurement left as exception so the panel can offer a retry."""
+    items = [item for item in read_skipped() if item.get("medicao") != medicao]
+    items.append({
+        "medicao": medicao, "contrato": contrato, "nota": nota, "motivo": motivo,
+        "inicio": inicio, "fim": fim, "ts": time.time(),
+    })
+    _write_skipped(items[-200:])
+
+
+def forget_skipped(medicao: str | None = None) -> None:
+    """Drop one measurement from the list (it is being retried) or, with None, all of them."""
+    _write_skipped([] if medicao is None else [i for i in read_skipped() if i.get("medicao") != medicao])
+
+
 def ask(
     prompt: str, options: tuple[tuple[str, str], ...] = (("", "Fechar"),), *, alert: bool = False,
     text: str | None = None, hint: bool = False,

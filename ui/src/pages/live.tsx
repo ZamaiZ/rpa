@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Activity, Bell, CheckCircle2, ExternalLink, Hand, Loader2, MonitorPlay, OctagonX, PlayCircle, Square, Terminal, UserRound } from '@/lib/icons'
+import { Activity, Bell, CheckCircle2, ExternalLink, Hand, Loader2, MonitorPlay, OctagonX, PlayCircle, RotateCcw, Square, Terminal, UserRound } from '@/lib/icons'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,7 +10,7 @@ import { EmptyState, PageHeader, ResultBadge, RobotBadge, Section } from '@/comp
 import { Stepper } from '@/components/app/stepper'
 import { Timeline } from '@/components/app/timeline'
 import { Gallery } from '@/components/app/gallery'
-import { api, ApiError, fileUrl, type Capture, type RunEvent } from '@/lib/api'
+import { api, ApiError, fileUrl, type Capture, type RunEvent, type SkippedMeasurement } from '@/lib/api'
 import { currentEntry, measurementRows, outcomes, stageStates } from '@/lib/derive'
 import { COMMAND_LABEL, fmtDuration } from '@/lib/format'
 import { useRobot } from '@/hooks/robot'
@@ -106,6 +106,7 @@ export default function Live() {
   const rows = measurementRows(events)
   const elapsed = ((robot.fim ? robot.fim * 1000 : now) - (robot.inicio ?? 0) * 1000) / 1000
   const question = robot.pergunta
+  const skipped = robot.puladas ?? []
 
   const answer = async (value: string) => {
     try { await api.answer(value); await refresh() } catch (e) { toast.error(e instanceof ApiError ? e.message : 'Falha ao responder.') }
@@ -115,6 +116,13 @@ export default function Live() {
   }
   const sessionCommand = async (tipo: 'recarregar' | 'encerrar') => {
     try { await api.command({ tipo }); await refresh() } catch (e) { toast.error(e instanceof ApiError ? e.message : 'Falha ao enviar o comando.') }
+  }
+  const retry = async (item: SkippedMeasurement) => {
+    try {
+      await api.command({ tipo: 'rodar', acao: 'lancar', inicio: item.inicio, fim: item.fim, medicao: item.medicao })
+      toast.message(`Tentando de novo a medição ${item.medicao}.`)
+      await refresh()
+    } catch (e) { toast.error(e instanceof ApiError ? e.message : 'Falha ao tentar de novo.') }
   }
   const pause = async () => {
     try { await api.pause(); toast.message('Pausa pedida: o robô para antes da próxima medição.') } catch (e) { toast.error(e instanceof ApiError ? e.message : 'Falha ao pausar.') }
@@ -199,6 +207,8 @@ export default function Live() {
         )}
 
         {rows.length > 0 && <MeasurementTable rows={rows} />}
+
+        {skipped.length > 0 && <SkippedTable items={skipped} canRetry={robot.modo === 'sessao' && state === 'sessao_pronta'} onRetry={(item) => void retry(item)} />}
 
         {done.length > 0 && (
           <div className="glass flex flex-wrap items-center gap-x-4 gap-y-2 rounded-xl px-4 py-3">
@@ -315,6 +325,37 @@ function MeasurementTable({ rows }: { rows: ReturnType<typeof measurementRows> }
                 <td className="px-3 py-1.5">{r.fornecedor ?? '—'}</td>
                 <td className={cn('px-3 py-1.5 font-medium', SITUACAO_TONE[r.situacao])}>{r.situacao}</td>
                 <td className="num px-3 py-1.5 text-right">{r.tentativas}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  )
+}
+
+/** Measurements left as exception, with the reason. Retry runs that one measurement again on the open session. */
+function SkippedTable({ items, canRetry, onRetry }: { items: SkippedMeasurement[]; canRetry: boolean; onRetry: (item: SkippedMeasurement) => void }) {
+  return (
+    <Section
+      title={`Puladas nesta execução (${items.length})`}
+      description={canRetry ? 'O robô deixou estas como exceção e seguiu para a próxima. Tentar de novo relê os anexos com o código atual.' : 'O robô deixou estas como exceção e seguiu para a próxima. Para tentar de novo, espere a sessão ficar ociosa.'}
+    >
+      <div className="max-h-72 overflow-auto rounded-lg border">
+        <table className="w-full text-[13px]">
+          <thead className="sticky top-0 bg-muted/70 text-left text-xs text-muted-foreground">
+            <tr><th className="px-3 py-2">Contrato</th><th className="px-3 py-2">Medição</th><th className="px-3 py-2">NF</th><th className="px-3 py-2">Motivo</th><th className="px-3 py-2" /></tr>
+          </thead>
+          <tbody>
+            {items.map((item) => (
+              <tr key={item.medicao} className="border-t align-top">
+                <td className="num px-3 py-1.5">{item.contrato || '—'}</td>
+                <td className="num px-3 py-1.5">{item.medicao}</td>
+                <td className="num px-3 py-1.5">{item.nota || '—'}</td>
+                <td className="px-3 py-1.5">{item.motivo}</td>
+                <td className="px-3 py-1.5 text-right">
+                  <Button size="sm" variant="outline" disabled={!canRetry} onClick={() => onRetry(item)}><RotateCcw /> Tentar de novo</Button>
+                </td>
               </tr>
             ))}
           </tbody>
