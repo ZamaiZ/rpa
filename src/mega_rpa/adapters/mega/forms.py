@@ -16,7 +16,7 @@ from difflib import SequenceMatcher
 
 import numpy as np
 
-from ...errors import BusinessException, ScreenError
+from ...errors import BusinessException, Divergence, ScreenError
 from ...observability import runlog
 from . import vision
 from .screen import RemoteScreen
@@ -57,6 +57,8 @@ class Entry:
     measurement_opened: bool = False  # this run already clicked Editar in Medições
     folder: object | None = None  # Path of the downloaded files
     attachments_verified: bool = False  # the Anexos grid was read with every description
+    waived: set[str] = field(default_factory=set)  # checks the operator chose to go past
+    notes: list[str] = field(default_factory=list)  # what the operator decided, for the report
 
 
 def money(value: Decimal) -> str:
@@ -333,6 +335,61 @@ def same_branch(title: str, customer: str) -> bool:
         )
 
     return bool(words) and all(present(word) for word in words)
+
+
+def title_text(boxes: Sequence[Box], title: Box) -> str:
+    """Whole title of a window. The OCR may split it at a wide gap, such as "INDAIATUBA  -".
+
+    Joins the boxes on the title's line, from the first one to the box that holds the "]".
+    """
+    row = sorted(
+        (b for b in boxes if abs(b.y - title.y) <= 8 and b.x + b.width // 2 >= title.x - title.width // 2 - 4),
+        key=lambda b: b.x,
+    )
+    parts: list[str] = []
+    for box in row:
+        parts.append(box.text.strip())
+        if "]" in box.text:
+            break
+    return re.sub(r"\s+", " ", " ".join(parts)).strip() or title.text
+
+
+def waived(entry, kind: str, **info) -> bool:
+    """True when the operator chose to go past this check."""
+    if kind in getattr(entry, "waived", ()):
+        runlog.event("divergencia:aceita_pelo_operador", tipo=kind, **info)
+        return True
+    return False
+
+
+def check_spe(screen: RemoteScreen, title: Box, entry) -> None:
+    """The open window must belong to the invoice customer, else raise a Divergence.
+
+    The whole title line is read, quickly and then carefully, before any doubt is raised.
+    """
+    if waived(entry, "spe"):
+        return
+    image = screen.capture()
+    region = (0, max(0, title.y - 14), image.shape[1], title.y + 14)
+
+    def full_title() -> str:
+        return title_text(read(image, region), title)
+
+    seen = [title.text]
+
+    def matches() -> bool:
+        seen[0] = full_title()
+        return same_branch(seen[0], entry.customer_name)
+
+    if vision.confirm(matches):
+        return
+    runlog.warn("divergencia:spe", esperado=entry.customer_name, lido=seen[0])
+    screen.save_failure("divergencia-spe")
+    raise Divergence(
+        "spe",
+        f"a SPE aberta não é a do tomador da nota ({entry.customer_name}). Título: {seen[0]}",
+        campo="SPE", esperado=entry.customer_name, lido=seen[0], fix="customer_name",
+    )
 
 
 def window_title(boxes: Sequence[Box], prefix: str) -> Box | None:

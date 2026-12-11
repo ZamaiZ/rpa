@@ -41,7 +41,9 @@ export default function NewRun() {
   const [busy, setBusy] = useState(false)
 
   const robot = app?.robo
-  const occupied = robot != null && !['ocioso', 'concluido', 'encerrado'].includes(robot.estado)
+  const sessionReady = robot?.estado === 'sessao_pronta'
+  const sessionOpen = robot?.modo === 'sessao' && !['concluido', 'encerrado'].includes(robot.estado)
+  const occupied = robot != null && !['ocioso', 'concluido', 'encerrado', 'sessao_pronta'].includes(robot.estado)
   const usesPeriod = action === 'lancar' || action === 'follow-up'
   const real = action === 'lancar' && !ensaio
   const production = app?.ambiente === 'production'
@@ -64,12 +66,24 @@ export default function NewRun() {
   const start = async () => {
     setBusy(true)
     try {
-      await api.start(payload())
+      if (sessionReady && usesPeriod) await api.command({ tipo: 'rodar', ...payload() })
+      else await api.start(payload())
       toast.success('Execução iniciada')
       navigate('/ao-vivo')
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : 'Não foi possível iniciar.')
     } finally { setBusy(false); setConfirm(false); setUnderstood(false) }
+  }
+
+  const connect = async () => {
+    setBusy(true)
+    try {
+      await api.start({ acao: 'sessao' })
+      toast.success('Abrindo o navegador: resolva o CAPTCHA uma vez só.')
+      navigate('/ao-vivo')
+    } catch (error) {
+      toast.error(error instanceof ApiError ? error.message : 'Não foi possível conectar.')
+    } finally { setBusy(false) }
   }
 
   const amountLabel = amount === 'todas' ? (action === 'lancar' ? 'TODAS as medições aptas' : 'todas as medições do período') : amount === 'um' ? '1 medição' : `${count || '?'} medições`
@@ -176,6 +190,10 @@ export default function NewRun() {
               )}
               {production && <div className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-xs text-danger-text">Ambiente configurado como <b>produção</b>.</div>}
               {occupied && <p className="text-xs text-warning-text">Já existe uma execução em andamento. Aguarde ou pare a atual.</p>}
+              {sessionReady && usesPeriod && <p className="text-xs text-success-text">Sessão conectada: esta execução reaproveita o login, sem novo CAPTCHA.</p>}
+              {!sessionOpen && !occupied && usesPeriod && (
+                <Button variant="outline" className="w-full" disabled={busy} onClick={() => void connect()}>Conectar sessão (login uma vez)</Button>
+              )}
               <Button size="lg" className="w-full" disabled={occupied || busy || (amount === 'quantos' && !ensaio && Number(count) < 1)} onClick={() => (real ? setConfirm(true) : void start())}>
                 {busy ? <Loader2 className="animate-spin" /> : <Play />} {real ? 'Revisar e iniciar' : 'Iniciar'}
               </Button>

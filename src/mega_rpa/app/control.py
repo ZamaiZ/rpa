@@ -20,6 +20,7 @@ CONTROL_ENV = "MEGA_RPA_CONTROL_DIR"
 QUESTION = "pergunta.json"
 ANSWER = "resposta.json"
 STOP_FLAG = "parar.flag"
+PAUSE_FLAG = "pausar.flag"
 POLL_SECONDS = 0.3
 
 
@@ -51,15 +52,102 @@ def _write_atomic(path: Path, payload: dict) -> None:
     os.replace(temporary, path)
 
 
-def ask(prompt: str, options: tuple[tuple[str, str], ...] = (("", "Fechar"),), *, alert: bool = False) -> str:
+# -- persistent worker: commands from the panel and the worker's own state ----------------
+COMMAND = "comando.json"
+WORKER_STATE = "worker.json"
+
+
+def post_command(folder: Path, command: dict) -> str:
+    """Panel side: leave one command for the worker; returns its id."""
+    folder.mkdir(parents=True, exist_ok=True)
+    command_id = uuid.uuid4().hex[:12]
+    _write_atomic(folder / COMMAND, {**command, "id": command_id})
+    return command_id
+
+
+def pending_command(folder: Path | None = None) -> dict | None:
+    folder = folder or directory()
+    if folder is None:
+        return None
+    try:
+        data = json.loads((folder / COMMAND).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) and data.get("id") and data.get("tipo") else None
+
+
+def wait_command(*, interruptible: bool = False) -> dict:
+    """Worker side: block until the panel sends a command, consume it and return it.
+
+    With `interruptible` a stop request ends the wait (StopRequested)."""
+    folder = directory()
+    if folder is None:
+        raise MegaRpaError("O modo worker precisa do painel (MEGA_RPA_CONTROL_DIR).")
+    folder.mkdir(parents=True, exist_ok=True)
+    while True:
+        if interruptible and (folder / STOP_FLAG).exists():
+            raise StopRequested("Parada solicitada pelo painel.")
+        command = pending_command(folder)
+        if command is not None:
+            (folder / COMMAND).unlink(missing_ok=True)
+            runlog.event("comando:recebido", tipo=command["tipo"], id=command["id"])
+            return command
+        time.sleep(POLL_SECONDS)
+
+
+def clear_stop() -> None:
+    """After a job ended by Parar, the worker must accept the next job."""
+    folder = directory()
+    if folder is not None:
+        (folder / STOP_FLAG).unlink(missing_ok=True)
+        (folder / PAUSE_FLAG).unlink(missing_ok=True)
+
+
+def pause_requested() -> bool:
+    folder = directory()
+    return folder is not None and (folder / PAUSE_FLAG).exists()
+
+
+def clear_pause() -> None:
+    folder = directory()
+    if folder is not None:
+        (folder / PAUSE_FLAG).unlink(missing_ok=True)
+
+
+def set_worker_state(state: str, **fields) -> None:
+    """Worker side: what the panel shows (autenticando, ocioso, executando, pausado...)."""
+    folder = directory()
+    if folder is None:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    _write_atomic(folder / WORKER_STATE, {"estado": state, "ts": time.time(), **fields})
+
+
+def read_worker_state(folder: Path) -> dict | None:
+    try:
+        data = json.loads((folder / WORKER_STATE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def ask(
+    prompt: str, options: tuple[tuple[str, str], ...] = (("", "Fechar"),), *, alert: bool = False,
+    text: str | None = None, hint: bool = False,
+) -> str:
     """Ask the operator. `options` are (value, label) pairs; returns the chosen value.
 
     A stop request answers by itself with the first option that is empty (close).
+    With `text` the panel also shows a field with that label, and any typed text is the answer.
+    With `hint` the terminal prompt lists the values to type.
     """
     folder = directory()
     if folder is None:
+        shown = prompt
+        if hint:
+            shown += "\n" + "\n".join(f"  [{value or 'Enter'}] {label}" for value, label in options) + "\n> "
         try:
-            return input(("\a" if alert else "") + prompt)
+            return input(("\a" if alert else "") + shown)
         except (EOFError, KeyboardInterrupt):
             return ""
     folder.mkdir(parents=True, exist_ok=True)
@@ -73,6 +161,7 @@ def ask(prompt: str, options: tuple[tuple[str, str], ...] = (("", "Fechar"),), *
             "prompt": prompt.strip(),
             "alert": alert,
             "options": [{"value": value, "label": label} for value, label in options],
+            **({"campo": text} if text else {}),
         },
     )
     runlog.event("pergunta:aberta", pergunta=prompt.strip(), id=question_id)

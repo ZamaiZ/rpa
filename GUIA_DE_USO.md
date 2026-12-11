@@ -207,6 +207,26 @@ Abre `http://localhost:8765` (só aceita acesso local). No painel você:
 
 O painel nunca lê nem grava senhas: elas continuam só no `.env`. O robô roda como processo separado e continua exigindo a janela do navegador visível; não mexa nela durante a execução. Só uma execução por vez.
 
+### Sessão do robô: entrar uma vez e controlar a execução
+
+Em **Nova execução**, o botão **Conectar sessão (login uma vez)** abre o navegador e entra no Mega. O CAPTCHA e o login acontecem uma só vez. A sessão fica aberta até você clicar em **Encerrar sessão e fechar o navegador** (tela Ao vivo). Enquanto ela está aberta:
+
+- cada **Iniciar** reaproveita o login, sem novo CAPTCHA. Dá para rodar `follow-up` e `lancar` quantas vezes quiser, com outras datas, quantidade ou medição;
+- **Recarregar código** aplica uma correção no código das telas sem refazer o login;
+- sem sessão aberta, tudo funciona como antes: cada execução abre e fecha o navegador;
+- `analisar` e `simulate` não usam a sessão e só rodam com ela fechada.
+
+**Quando algo falha**, a execução pausa e o painel mostra a etapa, o erro, os últimos eventos e a captura da tela. As opções dependem do comando:
+
+- `follow-up`: tentar a medição de novo, pular a medição, voltar e filtrar de novo, mudar o período ou parar. "Voltar" reabre o módulo, filtra e percorre desde a primeira linha; as medições já baixadas são reaproveitadas;
+- `lancar`: retomar daqui (não repete o que já gravou), voltar ao início da medição, pular a medição ou voltar ao painel. **Voltar e pular só aparecem enquanto nada foi gravado no Mega para aquela medição.** Depois da primeira gravação só restam retomar ou sair, e sair deixa a nota como `incerto` para você conferir.
+
+**Pausar** (aparece enquanto o robô executa) faz o robô parar antes da próxima medição e oferece continuar, pular, voltar e filtrar de novo, mudar o período ou parar.
+
+**Mudar o período** (somente no `follow-up`) abre um aviso com início e fim. Cada período é um lote novo, com a própria pasta em Downloads e o próprio `resumo.csv`; o lote anterior fica intacto. Se o período não tiver nenhuma medição liberada, o robô pergunta se quer filtrar de novo ou mudar as datas.
+
+Limites atuais: o `lancar` não tem "mudar o período" no meio da execução (termine ou pare e inicie outra, na mesma sessão); as etapas do painel não são clicáveis e a tabela de medições é só de leitura. Repetir, pular e voltar valem para a medição em curso, pela pausa ou pelo aviso de falha.
+
 Opções: `--port 8766` muda a porta; `--no-open` não abre o navegador sozinho. O front já vem compilado em `src\mega_rpa\ui\dist`. Para alterá-lo (precisa de Node):
 
 ```powershell

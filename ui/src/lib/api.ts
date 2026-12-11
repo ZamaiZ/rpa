@@ -1,16 +1,22 @@
 export type RobotStatus =
   | 'ocioso' | 'executando' | 'aguardando_voce' | 'captcha' | 'parando' | 'concluido' | 'encerrado'
+  | 'autenticando' | 'sessao_pronta' | 'aguardando_periodo'
 
 export interface Question {
   id: string
   prompt: string
   alert: boolean
   options: { value: string; label: string }[]
+  /** When set, the robot also accepts typed text (label of the field). */
+  campo?: string
 }
 export interface ConsoleLine { n: number; t: number; texto: string }
 export interface RobotState {
   estado: RobotStatus
   acao: string | null
+  modo?: 'sessao' | 'execucao'
+  ultimo_codigo?: number | null
+  periodo?: { inicio: string; fim: string } | null
   argumentos?: string[]
   inicio?: number
   fim?: number | null
@@ -113,8 +119,10 @@ export const api = {
   state: (consoleAfter = 0) => request<AppState>(`/api/estado?console_after=${consoleAfter}`),
   week: (offset: number) => request<WeekInfo>(`/api/semana?offset=${offset}`),
   start: (payload: Record<string, unknown>) => post<RobotState>('/api/execucoes', payload),
+  command: (payload: Record<string, unknown>) => post<RobotState>('/api/sessao/comando', payload),
   answer: (resposta: string) => post('/api/execucao/responder', { resposta }),
   stop: () => post('/api/execucao/parar'),
+  pause: () => post('/api/execucao/pausar'),
   kill: () => post('/api/execucao/encerrar'),
   sessions: () => request<{ sessoes: SessionSummary[] }>('/api/sessoes'),
   session: (cmd: string, id: string) => request<SessionSummary>(`/api/sessoes/${cmd}/${id}`),

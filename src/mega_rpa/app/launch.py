@@ -15,7 +15,8 @@ import csv
 import importlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from ..adapters.mega.actionlog import ActionLog
@@ -35,7 +36,9 @@ from ..errors import (
     AccountMissing,
     BusinessException,
     ConfigurationError,
+    Divergence,
     DuplicateRunError,
+    OperatorException,
     ScreenError,
 )
 from ..persistence.ledger import RunLedger, make_idempotency_key
@@ -111,7 +114,9 @@ def _run_step(screen, state: State, step: Step, ledger: RunLedger) -> None:
 
     Once a click that writes in Mega was made, nothing is retried: the operator decides.
     """
-    for attempt in range(1, ATTEMPTS + 1):
+    attempt = 0
+    while attempt < ATTEMPTS:
+        attempt += 1
         if step.name not in state.intended:
             control.raise_if_stopped()
         runlog.set_context(tentativa=attempt)
@@ -127,6 +132,10 @@ def _run_step(screen, state: State, step: Step, ledger: RunLedger) -> None:
                 ledger.record_stage(state.run_id, f"confirmado_{step.name}")
             runlog.event("tentativa:ok", n=attempt)
             return
+        except Divergence as exc:  # a doubt, not a failure: the operator decides, no attempt is used
+            runlog.warn("divergencia", tipo=exc.kind, campo=exc.campo, esperado=exc.esperado, lido=exc.lido)
+            _decide(state, exc)
+            attempt -= 1
         except BusinessException as exc:  # a business reason does not change by trying again
             runlog.error("tentativa:negocio", exc, n=attempt)
             raise
@@ -145,6 +154,94 @@ def _run_step(screen, state: State, step: Step, ledger: RunLedger) -> None:
         except Exception as exc:
             runlog.error("tentativa:excecao", exc, n=attempt)
             raise
+
+
+FIXES = {
+    # Entry field: (button, what to type)
+    "customer_name": ("Corrigir a SPE esperada", "Nome da SPE como aparece no Mega"),
+    "issued_on": ("Corrigir a data de emissão", "Data de emissão (dd/mm/aaaa)"),
+    "due": ("Corrigir o vencimento", "Vencimento (dd/mm/aaaa)"),
+    "amount": ("Corrigir o valor", "Valor, como 8.500,00"),
+    "number": ("Corrigir o número da nota", "Número da nota"),
+}
+
+
+def _parse_fix(field_name: str, text: str):
+    text = text.strip()
+    if not text:
+        raise ValueError("vazio")
+    if field_name in ("issued_on", "due"):
+        return datetime.strptime(text, "%d/%m/%Y").date()
+    if field_name == "amount":
+        try:
+            value = Decimal(text.replace("R$", "").strip().replace(".", "").replace(",", "."))
+        except InvalidOperation as exc:
+            raise ValueError("valor inválido") from exc
+        if value <= 0:
+            raise ValueError("valor inválido")
+        return value
+    if field_name == "number":
+        if not text.isdigit():
+            raise ValueError("número inválido")
+        return text
+    return text
+
+
+def _decide(state: State, exc: Divergence) -> None:
+    """Ask the operator what to do with a divergence. Returns to run the step again;
+    raises to leave the measurement (exception) or the run (stop).
+
+    Nothing here closes the session: the panel keeps working after any answer.
+    """
+    entry = state.entry
+    writing = state.run_id is not None or bool(state.intended)
+    prompt = (
+        f"Medição {entry.medicao}: divergência em {exc.campo}. "
+        f"Esperado: {exc.esperado or '-'}. Na tela: {exc.lido or '-'}. O que fazer?"
+    )
+    while True:
+        options: list[tuple[str, str]] = []
+        if exc.waivable:
+            options.append(("seguir", "Seguir mesmo assim"))
+        options.append(("reler", "Ler de novo"))
+        fixes = ([exc.fix] if exc.fix in FIXES else []) + [f for f in FIXES if f != exc.fix]
+        options += [(f"corrigir:{f}", FIXES[f][0]) for f in fixes]
+        if not writing:  # something already written in Mega cannot be set aside
+            options.append(("excecao", "Registrar exceção e ir para a próxima medição"))
+        options.append(("parar", "Parar a execução"))
+        answer = control.ask(prompt, tuple(options), alert=True, hint=True).strip().lower()
+        runlog.event("divergencia:resposta", tipo=exc.kind, resposta=answer or "(vazio)")
+        if not answer:
+            control.raise_if_stopped()  # an empty answer is only a stop (panel) or a stray Enter (terminal)
+            continue
+        if answer == "parar":
+            raise control.StopRequested("Parada pedida na divergência.")
+        if answer == "excecao" and not writing:
+            raise OperatorException(f"exceção registrada pelo operador: {exc}")
+        if answer == "reler":
+            return
+        if answer == "seguir" and exc.waivable:
+            entry.waived.add(exc.kind)
+            entry.notes.append(f"seguiu mesmo assim ({exc.campo}: esperado {exc.esperado}, tela {exc.lido})")
+            return
+        if answer.startswith("corrigir:") and answer[9:] in FIXES:
+            field_name = answer[9:]
+            typed = control.ask(
+                f"Digite o novo valor. {FIXES[field_name][1]}", (("", "Cancelar"),), text=FIXES[field_name][1],
+            )
+            if not typed.strip():
+                control.raise_if_stopped()
+                continue
+            try:
+                new = _parse_fix(field_name, typed)
+            except (ValueError, InvalidOperation) as why:
+                print(f"    Valor não aceito ({why}); escolha de novo.")
+                continue
+            old = getattr(entry, field_name)
+            setattr(entry, field_name, new)
+            entry.notes.append(f"corrigido pelo operador: {field_name} {old} -> {new}")
+            runlog.event("divergencia:corrigido", campo=field_name, antes=str(old), depois=str(new))
+            return
 
 
 def _key(entry) -> str:
@@ -298,7 +395,7 @@ def _finish(ledger: RunLedger, state: State, report: Report) -> None:
         print("\aATENÇÃO: o financeiro foi gerado.")
         result = entry.outcome
     state.finished = True
-    report(entry.contrato, entry.medicao, entry.number, result)
+    report(entry.contrato, entry.medicao, entry.number, result, "; ".join(getattr(entry, "notes", ())))
 
 
 def process(
@@ -321,7 +418,8 @@ def process(
                 raise
             record("excecao")
             forms.close_windows(screen, discard=True)
-            report(entry.contrato, entry.medicao, entry.number, "pendente", str(exc))
+            result = "excecao_operador" if isinstance(exc, OperatorException) else "pendente"
+            report(entry.contrato, entry.medicao, entry.number, result, str(exc))
             return
         else:
             if until:
@@ -333,10 +431,24 @@ def process(
     forms.close_windows(screen, discard=False)
 
 
-def run_command(
+@dataclass
+class Plan:
+    """What one `lancar` run needs besides the screen: period, logs, ledger and report."""
+
+    first: date
+    last: date
+    limit: int | None
+    wanted: str | None
+    until: str | None
+    session_folder: Path
+    ledger: RunLedger
+    report: Report
+
+
+def begin(
     config: AppConfig, start: str | None, end: str | None, limit: int | None, wanted: str | None,
     until: str | None,
-) -> int:
+) -> Plan:
     """`limit` is how many measurements to look at, fit or not; None means all of them."""
     if limit is not None and limit < 1:
         raise ConfigurationError("--limite precisa ser positivo.")
@@ -347,14 +459,25 @@ def run_command(
     runlog.start(session_folder)
     runlog.event("execucao:inicio", comando="lancar", inicio=str(first), fim=str(last), limite=limit,
                  medicao=wanted, ate=until, pasta=str(session_folder))
-    credentials = load_credentials(config.env_file)
-    ledger = RunLedger(config.database_path)
-    report = Report(config.download_dir / f"{first:%Y-%m-%d}_a_{last:%Y-%m-%d}" / "lancamentos.csv")
+    plan = Plan(
+        first=first, last=last, limit=limit, wanted=wanted, until=until,
+        session_folder=session_folder, ledger=RunLedger(config.database_path),
+        report=Report(config.download_dir / f"{first:%Y-%m-%d}_a_{last:%Y-%m-%d}" / "lancamentos.csv"),
+    )
     if until:
         print("Ensaio: para antes do primeiro Confirmar e não grava nada.")
     else:
         amount = "TODAS as medições" if limit is None else f"{limit} medição(ões)"
         print(f"Lançamento REAL de {amount}: notas e anexos ficam gravados no Mega.")
+    return plan
+
+
+def run_command(
+    config: AppConfig, start: str | None, end: str | None, limit: int | None, wanted: str | None,
+    until: str | None,
+) -> int:
+    plan = begin(config, start, end, limit, wanted, until)
+    credentials = load_credentials(config.env_file)
     with BrowserSession(
         user_data_dir=orion_profile_directory(), maximized=True, timeout_ms=60_000
     ) as session:
@@ -375,82 +498,151 @@ def run_command(
                 (("", "Fechar"),), alert=True,
             )
             return 2
+        code, _ = execute(config, screen, downloads, plan)
+        return code
 
-        queue: list = []
-        tried: set[str] = set()
-        state: State | None = None
-        written = 0
-        exhausted = False
-        while True:
-            run_folder = config.data_dir / "lancar" / f"{datetime.now():%Y%m%d-%H%M%S}"
-            record = _Recorder(run_folder, screen)
-            runlog.event("rodada:inicio", capturas=str(run_folder))
-            screen.actions = ActionLog(run_folder / "acoes.jsonl")
-            screen.shots_dir = session_folder / "acoes"  # one screenshot per action, same folder across resumes
-            failed = None
-            try:
-                while True:
-                    if state is None:
+
+def _gate(where: str) -> str:
+    """Between measurements: if the panel asked for a pause, wait here for the operator."""
+    if not control.pause_requested():
+        return ""
+    control.clear_pause()
+    runlog.event("pausa:inicio", onde=where)
+    answer = control.ask(
+        "Pausado pelo painel. O que fazer agora?",
+        (("", "Continuar"), ("pular", "Pular a próxima medição"), ("parar", "Parar a execução")),
+    )
+    if answer == "parar":
+        raise control.StopRequested("Parada pedida na pausa.")
+    return answer
+
+
+def _set_aside(screen, state: State, report: Report, why: str) -> None:
+    """Leave the entry for later. Only valid before anything was written in Mega."""
+    entry = state.entry
+    forms.close_windows(screen, discard=True)
+    state.finished = True
+    report(entry.contrato, entry.medicao, entry.number, "pendente", why)
+    runlog.event("medicao:pulada", medicao=entry.medicao, motivo=why)
+
+
+def execute(
+    config: AppConfig, screen, downloads: DownloadCollector, plan: Plan, *, worker: bool = False,
+) -> tuple[int, object]:
+    """Launch the queue on a logged-in screen; a stop asks to resume in the same session.
+
+    In `worker` mode a clean run returns at once, and leaving after a failure keeps the
+    browser logged in for the next command. Returns the exit code and the screen.
+    """
+    first, last, limit, wanted, until = plan.first, plan.last, plan.limit, plan.wanted, plan.until
+    session_folder, ledger, report = plan.session_folder, plan.ledger, plan.report
+    leave = "Voltar ao painel (mantém o login)" if worker else "Fechar"
+    queue: list = []
+    tried: set[str] = set()
+    state: State | None = None
+    written = 0
+    exhausted = False
+    while True:
+        run_folder = config.data_dir / "lancar" / f"{datetime.now():%Y%m%d-%H%M%S}"
+        record = _Recorder(run_folder, screen)
+        runlog.event("rodada:inicio", capturas=str(run_folder))
+        screen.actions = ActionLog(run_folder / "acoes.jsonl")
+        screen.shots_dir = session_folder / "acoes"  # one screenshot per action, same folder across resumes
+        failed = None
+        try:
+            while True:
+                if state is None:
+                    if not queue:
+                        if exhausted:
+                            break
+                        queue = _choose(
+                            screen, downloads, config, ledger, first, last, wanted, record,
+                            count=limit, tried=tried, report=report, rehearsal=bool(until),
+                        )
+                        exhausted = True
                         if not queue:
-                            if exhausted:
-                                break
-                            queue = _choose(
-                                screen, downloads, config, ledger, first, last, wanted, record,
-                                count=limit, tried=tried, report=report, rehearsal=bool(until),
-                            )
-                            exhausted = True
-                            if not queue:
-                                break
-                        state = State(entry=queue.pop(0))
-                    process(screen, state, ledger, report, until=until, record=record)
-                    written += state.run_id is not None
-                    state = None
-                    if until:
-                        break
-            except Exception as exc:
-                failed = exc
-                runlog.error("parou", exc)
-                screen.save_failure("parou")
-                print(f"\aParei: {safe_browser_error_detail(exc)}")
-                record("erro")
-            print(f"Capturas em {run_folder}")
-            print(screen.actions.summary())
-            print(runlog.summary())
-            print(f"Log completo em {session_folder / 'run.log'}")
-            runlog.finish()
-            print(f"Relatório em {report.path}")
-            if failed is None:
-                print(f"Fim: {written} nota(s) gravada(s) nesta execução.")
+                            break
+                    state = State(entry=queue.pop(0))
+                    if worker and _gate("medicao") == "pular":
+                        _set_aside(screen, state, report, "pulada pelo operador na pausa")
+                        state = None
+                        continue
+                process(screen, state, ledger, report, until=until, record=record)
+                written += state.run_id is not None
+                state = None
+                if until:
+                    break
+        except Exception as exc:
+            failed = exc
+            runlog.error("parou", exc)
+            screen.save_failure("parou")
+            print(f"\aParei: {safe_browser_error_detail(exc)}")
+            record("erro")
+        print(f"Capturas em {run_folder}")
+        print(screen.actions.summary())
+        print(runlog.summary())
+        print(f"Log completo em {session_folder / 'run.log'}")
+        runlog.finish()
+        print(f"Relatório em {report.path}")
+        if failed is None:
+            print(f"Fim: {written} nota(s) gravada(s) nesta execução.")
+            if not worker:
                 _wait_enter("Confira a tela e pressione Enter para fechar. ")
-                return 0
-            writing = state is not None and state.run_id is not None and not state.finished
-            if writing:
-                print("Já houve gravação no Mega nesta nota. r retoma sem repetir o que gravou.")
+            return 0, screen
+        writing = state is not None and state.run_id is not None and not state.finished
+        if writing:
+            print("Já houve gravação no Mega nesta nota. r retoma sem repetir o que gravou.")
+        untouched = state is not None and not state.intended and state.run_id is None
+        if worker:
+            where = getattr(screen, "stage", None) or "escolha das medições"
+            prompt = f"Parou na etapa «{where}»: {safe_browser_error_detail(failed)}"
+            options = [("r", "Retomar daqui (não repete o que já gravou)")]
+            if untouched:  # nothing written yet: going back or skipping loses nothing
+                options += [
+                    ("voltar", "Voltar ao início desta medição"),
+                    ("pular", "Pular esta medição"),
+                ]
+            options.append(("", leave))
+            answer = _wait_enter(prompt, tuple(options), alert=True).strip().lower()
+        else:
             answer = _wait_enter(
-                "[r] retomar sem novo login, [Enter] fechar: ",
-                (("r", "Retomar sem novo login"), ("", "Fechar")), alert=True,
+                f"[r] retomar sem novo login, [Enter] {leave.lower()}: ",
+                (("r", "Retomar sem novo login"), ("", leave)), alert=True,
             ).strip().lower()
-            runlog.event("operador:resposta", resposta=answer or "fechar")
-            if answer != "r":
-                if writing:
-                    ledger.transition(
-                        state.run_id, RunStatus.UNCERTAIN, "parado", ErrorCategory.INTERFACE
-                    )
-                    print("Registrado como incerto: confira a nota no Mega; o robô não vai repetir.")
-                    entry = state.entry
-                    report(entry.contrato, entry.medicao, entry.number, "incerto", str(failed))
-                return 2
+        runlog.event("operador:resposta", resposta=answer or "fechar")
+        if answer in ("voltar", "pular") and untouched:
             try:
-                for module in (
-                    winocr, vision, screen_module, save_dialog, flow, forms, measurements, invoices,
-                    payment,
-                ):
-                    importlib.reload(module)
-                screen = screen_module.RemoteScreen(screen.page)
-                runlog.start(session_folder)  # same folder: marks the resume
+                if answer == "voltar":
+                    forms.close_windows(screen, discard=True)
+                    state.done.clear()
+                    runlog.event("medicao:voltou_ao_inicio", medicao=state.entry.medicao)
+                else:
+                    _set_aside(screen, state, report, "pulada pelo operador após erro")
+                    state = None
             except Exception as exc:
-                runlog.error("recarga:falhou", exc)
-                print(f"Não consegui recarregar o código: {safe_browser_error_detail(exc)}")
+                runlog.error("voltar:falhou", exc)
+                print(f"Não consegui limpar a tela: {safe_browser_error_detail(exc)}")
+            answer = "r"
+        if answer != "r":
+            if writing:
+                ledger.transition(
+                    state.run_id, RunStatus.UNCERTAIN, "parado", ErrorCategory.INTERFACE
+                )
+                print("Registrado como incerto: confira a nota no Mega; o robô não vai repetir.")
+                entry = state.entry
+                report(entry.contrato, entry.medicao, entry.number, "incerto", str(failed))
+            return 2, screen
+        try:
+            for module in (
+                winocr, vision, screen_module, save_dialog, flow, forms, measurements, invoices,
+                payment,
+            ):
+                importlib.reload(module)
+            screen = screen_module.RemoteScreen(screen.page)
+            runlog.start(session_folder)  # same folder: marks the resume
+        except Exception as exc:
+            runlog.error("recarga:falhou", exc)
+            print(f"Não consegui recarregar o código: {safe_browser_error_detail(exc)}")
 
 
 def _wait_enter(prompt: str, options: tuple[tuple[str, str], ...] = (("", "Fechar"),), *, alert: bool = False) -> str:

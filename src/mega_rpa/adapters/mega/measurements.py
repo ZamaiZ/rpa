@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from ...observability import runlog
-from ...errors import BusinessException, ScreenError
+from ...errors import BusinessException, Divergence, ScreenError
 from . import forms, vision
 from .forms import Entry
 from .screen import RemoteScreen
@@ -66,10 +66,18 @@ def _find_measurement(screen: RemoteScreen, entry: Entry) -> None:
         return text if value and normalize(entry.fornecedor)[:10] in normalize(text) else None
 
     row = vision.confirm(matching) or read_row()
-    if forms.money(entry.amount) not in row:
-        raise BusinessException(f"o valor da medição na tela não é {forms.money(entry.amount)}: {row}")
-    if normalize(entry.fornecedor)[:10] not in normalize(row):
-        raise BusinessException(f"o fornecedor na tela não confere: {row}")
+    if forms.money(entry.amount) not in row and not forms.waived(entry, "valor_medicao"):
+        screen.save_failure("divergencia-valor-medicao")
+        raise Divergence(
+            "valor_medicao", f"o valor da medição na tela não é {forms.money(entry.amount)}: {row}",
+            campo="valor da medição", esperado=forms.money(entry.amount), lido=row, fix="amount",
+        )
+    if normalize(entry.fornecedor)[:10] not in normalize(row) and not forms.waived(entry, "fornecedor"):
+        screen.save_failure("divergencia-fornecedor")
+        raise Divergence(
+            "fornecedor", f"o fornecedor na tela não confere: {row}",
+            campo="fornecedor", esperado=entry.fornecedor, lido=row,
+        )
     screen.click(header.x, y)
     screen.wait_stable()
     screen.press("Alt+e")  # Editar
@@ -127,10 +135,7 @@ def read_justification(screen: RemoteScreen, entry: Entry) -> None:
     if not entry.measurement_opened or forms.look(screen.capture(), window) is None:
         _find_measurement(screen, entry)
     title = forms.wait(screen, window, "janela da medição")
-    if not forms.same_branch(title.text, entry.customer_name):
-        raise BusinessException(
-            f"a SPE aberta não é a do tomador da nota ({entry.customer_name}). Título: {title.text}"
-        )
+    forms.check_spe(screen, title, entry)
     screen.wait_stable(settle_seconds=0.5)
     screen.press("Alt+b")  # LIBERAÇÃO
     label = forms.reveal(screen, "Justificativa da Liberação", title.x, title.y + 250)
@@ -160,6 +165,9 @@ def read_justification(screen: RemoteScreen, entry: Entry) -> None:
     cited = cited_invoices(text)
     forms.close_window(screen, title)
     forms.wait_closed(screen, window, "fechamento da medição", timeout=60)
-    if cited and int(entry.number) not in cited:
+    if cited and int(entry.number) not in cited and not forms.waived(entry, "nota_citada"):
         numbers = ", ".join(map(str, sorted(cited)))
-        raise BusinessException(f"a justificativa cita a nota {numbers}, e a NF baixada é {entry.number}")
+        raise Divergence(
+            "nota_citada", f"a justificativa cita a nota {numbers}, e a NF baixada é {entry.number}",
+            campo="nota citada na justificativa", esperado=str(entry.number), lido=numbers,
+        )

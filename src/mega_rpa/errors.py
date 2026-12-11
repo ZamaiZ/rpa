@@ -45,6 +45,32 @@ class BusinessException(ScreenError):
     category = "business"
 
 
+class OperatorException(BusinessException):
+    """The operator chose to set this item aside after a divergence."""
+
+
+class Divergence(ScreenError):
+    """What the screen shows differs from what the invoice says.
+
+    It is a doubt, not yet an exception: the operator may continue anyway, read again,
+    correct the data or set the item aside. `kind` names the check (for `Entry.waived`).
+    """
+
+    category = "business"
+
+    def __init__(
+        self, kind: str, message: str, *, campo: str = "", esperado: str = "", lido: str = "",
+        fix: str | None = None, waivable: bool = True,
+    ) -> None:
+        super().__init__(message)
+        self.kind = kind
+        self.campo = campo or kind
+        self.esperado = esperado
+        self.lido = lido
+        self.fix = fix  # Entry field the operator can correct for this divergence
+        self.waivable = waivable
+
+
 class AccountMissing(BusinessException):
     """No registered account equals the invoice one; seen only after the note is saved."""
 

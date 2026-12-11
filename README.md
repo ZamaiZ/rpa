@@ -65,7 +65,8 @@ Se a política do PowerShell bloquear um comando, execute o mesmo arquivo com `p
 - A ferramenta não repete uma ação simulada de resultado incerto.
 - O simulador não abre navegador. As capturas do `orion-probe` contêm dados reais e ficam em `.local`.
 - Eventos operacionais são JSON no console; o sistema não grava arquivos de log nesta etapa, enquanto a política de retenção aguarda confirmação.
-- Não foram criados nem executados testes automatizados nesta etapa, conforme a instrução local do projeto.
+- Os testes automatizados ficam em `tests/` e rodam com `.venv\Scripts\python.exe -m pytest` (definindo `PYTHONPATH=src`). Eles usam telas e navegador simulados; nada é testado contra o Mega real.
+- O painel pode manter uma sessão do robô aberta (login uma vez) e controlar a execução: ver a seção 8 do `GUIA_DE_USO.md`.
 
 ## Arquivos de referência
 

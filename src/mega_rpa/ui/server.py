@@ -83,6 +83,10 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
     def start(payload: dict[str, Any] = Body(...)) -> dict:
         return runner.start(payload)
 
+    @app.post("/api/sessao/comando")
+    def command(payload: dict[str, Any] = Body(...)) -> dict:
+        return runner.send(payload)
+
     @app.post("/api/execucao/responder")
     def answer(payload: dict[str, Any] = Body(...)) -> dict:
         runner.answer(str(payload.get("resposta", "")))
@@ -91,6 +95,11 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
     @app.post("/api/execucao/parar")
     def stop() -> dict:
         runner.stop()
+        return {"ok": True}
+
+    @app.post("/api/execucao/pausar")
+    def pause() -> dict:
+        runner.pause()
         return {"ok": True}
 
     @app.post("/api/execucao/encerrar")

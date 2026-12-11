@@ -23,6 +23,7 @@ export const COMMAND_LABEL: Record<string, string> = {
   'follow-up': 'Follow-up',
   analisar: 'Análise',
   simulate: 'Simulação',
+  worker: 'Sessão do robô',
 }
 
 export const SESSION_STATUS: Record<SessionStatus, { label: string; tone: Tone }> = {
@@ -42,6 +43,9 @@ export const ROBOT_STATUS: Record<RobotStatus, { label: string; tone: Tone }> = 
   parando: { label: 'Parando…', tone: 'warning' },
   concluido: { label: 'Concluído', tone: 'success' },
   encerrado: { label: 'Encerrado com falha', tone: 'danger' },
+  autenticando: { label: 'Entrando no Mega…', tone: 'primary' },
+  sessao_pronta: { label: 'Sessão pronta', tone: 'success' },
+  aguardando_periodo: { label: 'Escolha o período', tone: 'warning' },
 }
 
 export const LEVEL: Record<UiLevel, { label: string; tone: Tone }> = {

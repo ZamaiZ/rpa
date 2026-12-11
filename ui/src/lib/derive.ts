@@ -44,3 +44,31 @@ export function currentEntry(events: RunEvent[]): { contrato?: string; medicao?:
   }
   return null
 }
+
+export interface MeasurementRow { contrato?: string; medicao: string; fornecedor?: string; situacao: string; tentativas: number }
+
+/** One row per measurement the Follow-Up walked, with where it stands now. */
+export function measurementRows(events: RunEvent[]): MeasurementRow[] {
+  const rows = new Map<string, MeasurementRow>()
+  let last: MeasurementRow | null = null
+  for (const e of events) {
+    const id = e.medicao
+    if (e.tipo === 'medicao:inicio' && id) {
+      const key = `${e.contrato ?? ''}/${id}`
+      const row = rows.get(key) ?? { contrato: e.contrato, medicao: id, fornecedor: e.fornecedor as string | undefined, situacao: 'em andamento', tentativas: 0 }
+      row.tentativas += 1
+      row.situacao = 'em andamento'
+      rows.set(key, row)
+      last = row
+    } else if (!last) {
+      continue
+    } else if (e.tipo === 'medicao:situacao_final') {
+      last.situacao = String(e.situacao ?? '')
+    } else if (e.tipo === 'etapa:falhou' && e.nivel === 'ERRO') {
+      last.situacao = 'erro'
+    } else if (e.tipo === 'medicao:pulada_apos_erro' || e.tipo === 'medicao:pulada_pelo_operador') {
+      last.situacao = 'pulada'
+    }
+  }
+  return [...rows.values()]
+}

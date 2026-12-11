@@ -56,6 +56,10 @@ def _parser() -> argparse.ArgumentParser:
     analyze = commands.add_parser("analisar", help="Confere anexos já baixados, sem abrir o Mega.")
     analyze.add_argument("pasta", nargs="?", type=Path, help="Pasta do período (padrão: a mais recente)")
 
+    commands.add_parser(
+        "worker", help="Sessão persistente: entra uma vez e recebe comandos do painel."
+    )
+
     panel = commands.add_parser("ui", help="Abre o painel web local (localhost).")
     panel.add_argument("--port", type=int, default=8765)
     panel.add_argument("--no-open", action="store_true", help="Não abre o navegador sozinho")
@@ -199,6 +203,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             with InstanceLock(config.data_dir / "instance.lock"):
                 run_probe(config)
             return 0
+
+        if args.command == "worker":
+            from .worker import run_worker
+
+            with InstanceLock(config.data_dir / "instance.lock"):
+                return run_worker(config)
 
         if args.command == "follow-up":
             from .follow_up import run_command

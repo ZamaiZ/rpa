@@ -8,7 +8,7 @@ import unicodedata
 from datetime import date
 from typing import NamedTuple
 
-from ...errors import BusinessException, ScreenError
+from ...errors import BusinessException, Divergence, ScreenError
 from ...observability import runlog
 from . import forms, save_dialog, vision
 from .follow_up import _type_date
@@ -68,8 +68,12 @@ def _pick_measurement(screen: RemoteScreen, entry: Entry) -> None:
     boxes, y, row = vision.confirm(matching) or listed()
     if y is None:
         raise BusinessException(f"a medição {entry.medicao} não aparece na lista do documento")
-    if forms.money(entry.amount) not in row:
-        raise BusinessException(f"valor diferente na lista de medições: {row}")
+    if forms.money(entry.amount) not in row and not forms.waived(entry, "valor_lista"):
+        screen.save_failure("divergencia-valor-lista")
+        raise Divergence(
+            "valor_lista", f"valor diferente na lista de medições: {row}",
+            campo="valor na lista de medições", esperado=forms.money(entry.amount), lido=row, fix="amount",
+        )
     column = forms.find(boxes, "Fornecedor", lambda b: b.y < y)
     screen.click(column.x if column else button.x - 500, y)
     screen.click_box(button)
@@ -265,8 +269,7 @@ def insert_note(screen: RemoteScreen, entry: Entry) -> None:
     if forms.look(screen.capture(), note_window) is None:
         screen.press("Alt+i")  # Inserir
     title = forms.wait(screen, note_window, "janela da nota")
-    if not forms.same_branch(title.text, entry.customer_name):
-        raise BusinessException(f"a SPE da nota não é a do tomador ({entry.customer_name})")
+    forms.check_spe(screen, title, entry)
     forms.click_label(screen, "DOCUMENTO", target="aba_documento")
     _pick_measurement(screen, entry)
     _fill_document(screen, entry)
@@ -319,9 +322,11 @@ def receive_items(screen: RemoteScreen, entry: Entry) -> None:
         timeout_seconds=20,
     )
     total = _total(screen, label, wanted)
-    if forms.digits(total) != wanted:
-        raise BusinessException(
-            f"o total da nota é '{total}', esperado {forms.money(entry.amount)}; lançar à mão"
+    if forms.digits(total) != wanted and not forms.waived(entry, "total_nota"):
+        screen.save_failure("divergencia-total-nota")
+        raise Divergence(
+            "total_nota", f"o total da nota é '{total}', esperado {forms.money(entry.amount)}; lançar à mão",
+            campo="total da nota", esperado=forms.money(entry.amount), lido=total,
         )
 
 

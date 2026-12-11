@@ -831,6 +831,249 @@ def _next_row(screen: RemoteScreen, grid: Grid) -> bool:
     return screen.poll(changed, timeout_seconds=4) is not None
 
 
+class _Restart(Exception):
+    """The operator chose to go back and filter again; the walk starts from the first row."""
+
+
+def _is_stop(exc: BaseException) -> bool:
+    return getattr(exc, "category", None) == "stop"
+
+
+def _why(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return f"{type(exc).__name__}: {text}" if text else type(exc).__name__
+
+
+class _FollowUp:
+    """One Follow-Up pass as named steps: prepare (open, filter, read), then one step per row.
+
+    Without `recover` an error propagates, as always. With it (the panel's persistent
+    session) the operator chooses what to do at the failing step: try it again, skip the
+    measurement, go back and filter again, or stop. `gate` is asked before each row, so a
+    pause requested in the panel takes effect between measurements.
+    """
+
+    def __init__(
+        self, screen, downloads, start, end, output, *, limit, step, accept, only, skip, needed,
+        sufficient, recover, gate, new_period=None,
+    ) -> None:
+        self.screen, self.downloads, self.start, self.end = screen, downloads, start, end
+        self.limit, self.step, self.accept, self.only, self.skip = limit, step, accept, only, skip
+        self.needed, self.sufficient, self.recover, self.gate = needed, sufficient, recover, gate
+        self.new_period, self.output = new_period, output
+        self.folder_root = output / f"{start:%Y-%m-%d}_a_{end:%Y-%m-%d}"
+        self.report: list[Measurement] = []
+        self.seen: set[tuple[str, str]] = set()
+        self.exported = 0
+        self.current: Measurement | None = None
+
+    # -- recovery ------------------------------------------------------
+    def _ask(self, where: str, exc: BaseException, options: tuple[tuple[str, str], ...]) -> str:
+        """The operator's choice, or "" to stop (and the error is raised again)."""
+        if self.recover is None or _is_stop(exc):
+            return ""
+        runlog.error("etapa:falhou", exc, etapa_nome=where)
+        try:
+            self.screen.save_failure(where)
+        except Exception:
+            pass
+        choice = self.recover(where, _why(exc), options)
+        exc._handled = True  # the operator already decided; do not ask again further up
+        return choice
+
+    def _menu(self, head, tail):
+        """Recovery options; changing the period is offered only when the panel can ask for it."""
+        extra = (("periodo", "Mudar o período e filtrar de novo"),) if self.new_period else ()
+        return (*head, *extra, *tail)
+
+    def _change_period(self) -> bool:
+        """Ask for another period; a new one starts a new batch (its own folder and reports)."""
+        picked = self.new_period() if self.new_period else None
+        if picked is None:
+            return False
+        self.start, self.end = picked
+        self.folder_root = self.output / f"{self.start:%Y-%m-%d}_a_{self.end:%Y-%m-%d}"
+        self.exported = 0
+        runlog.event("periodo:mudou", inicio=str(self.start), fim=str(self.end), pasta=str(self.folder_root))
+        return True
+
+    # -- steps -----------------------------------------------------------
+    def run(self) -> list[Measurement]:
+        while True:
+            try:
+                grid = self._prepare()
+                if grid is None:
+                    return []
+                return self._walk(grid)
+            except _Restart:
+                runlog.event("etapa:voltar", para="preparar")
+                self.report, self.seen, self.current = [], set(), None
+            except Exception as exc:
+                if getattr(exc, "_handled", False):
+                    raise
+                choice = self._ask("preparar", exc, self._menu(
+                    (("tentar", "Tentar esta etapa de novo"),), (("", "Parar"),)
+                ))
+                if choice == "periodo" and self._change_period():
+                    pass
+                elif choice != "tentar" and choice != "periodo":
+                    raise
+                runlog.event("etapa:repetir", etapa_nome="preparar")
+                self.report, self.seen, self.current = [], set(), None
+
+    def _prepare(self):
+        """Open the module, filter, open the invoices tab and measure the grid; None if empty."""
+        screen, step = self.screen, self.step
+        _close_leftovers(screen)
+        _open_module(screen)
+        step("modulo")
+        _apply_filters(screen, self.start, self.end)
+        step("filtrado")
+
+        if _read_grid(screen) is None:
+            print("Nenhuma medição no período.")
+            return None
+        _show_invoices_tab(screen)
+        step("notas_fiscais")
+        # Opening the details can push the whole screen down, so measure the grid again.
+        grid = _read_grid(screen)
+        if grid is None:
+            raise ScreenError("Não encontrei a tabela depois de abrir os Detalhes.")
+        image = screen.capture()
+        if vision.has_pending_approval_rows(image, *_grid_bounds(image, grid)):
+            raise ScreenError("A tabela mostra medições em aprovação; o filtro Liberada não foi aplicado.")
+        return grid
+
+    def _walk(self, grid) -> list[Measurement]:
+        screen, report = self.screen, self.report
+        while len(report) < _MAX_ROWS:
+            decision = self.gate("medicao") if self.gate is not None else ""
+            if decision == "voltar":
+                raise _Restart
+            if decision == "periodo":
+                if self._change_period():
+                    raise _Restart
+                continue
+            try:
+                if decision == "pular":
+                    self._left_out()
+                elif self._one(grid):
+                    break
+            except _Restart:
+                raise
+            except Exception as exc:
+                choice = self._ask(
+                    f"medicao {self.current.medicao}" if self.current else "ler a linha",
+                    exc,
+                    self._menu(
+                        (
+                            ("tentar", "Tentar esta medição de novo"),
+                            ("pular", "Pular esta medição"),
+                            ("voltar", "Voltar e filtrar de novo"),
+                        ),
+                        (("", "Parar"),),
+                    ),
+                )
+                if choice == "voltar":
+                    raise _Restart from exc
+                if choice == "periodo":
+                    if self._change_period():
+                        raise _Restart from exc
+                    self._forget_current()
+                    continue
+                if choice == "tentar":
+                    runlog.event("medicao:repetir")
+                    self._forget_current()
+                    continue
+                if choice != "pular":
+                    raise
+                runlog.event("medicao:pulada_apos_erro")
+            if not _next_row(screen, grid):
+                break
+        print(f"Resumo em {self.folder_root / 'resumo.csv'}")
+        return report
+
+    def _forget_current(self) -> None:
+        if self.current is not None and self.current in self.report:
+            self.report.remove(self.current)
+            self.seen.discard(self.current.key)
+        self.current = None
+
+    def _left_out(self) -> None:
+        """The operator skipped this row from the pause menu: read it and mark it ignored."""
+        image = self.screen.wait_stable(settle_seconds=0.8)
+        grid = _read_grid(self.screen)
+        y = selected_y(image, grid) if grid is not None else None
+        if y is None:
+            raise ScreenError("Perdi a linha selecionada da tabela.")
+        measurement = read_selected_row(image, grid, y)
+        if measurement.key not in self.seen:
+            self.seen.add(measurement.key)
+            measurement.situacao = "ignorada"
+            self.report.append(measurement)
+            write_report(self.folder_root / "resumo.csv", self.report)
+        runlog.event("medicao:pulada_pelo_operador", medicao=measurement.medicao)
+
+    def _one(self, grid) -> bool:
+        """Export one row; True when the walk is over."""
+        screen, step, report, seen = self.screen, self.step, self.report, self.seen
+        image = screen.wait_stable(settle_seconds=0.8)
+        y = selected_y(image, grid)
+        if y is None:
+            raise ScreenError("Perdi a linha selecionada da tabela.")
+        measurement = read_selected_row(image, grid, y)
+        if measurement.key in seen:
+            return True
+        seen.add(measurement.key)
+        report.append(measurement)
+        self.current = measurement
+        runlog.set_context(medicao=measurement.medicao, contrato=measurement.contrato)
+        runlog.event("medicao:inicio", fornecedor=measurement.fornecedor, situacao=measurement.situacao)
+        print(f"Contrato {measurement.contrato}, medição {measurement.medicao}: {measurement.fornecedor}")
+
+        folder = self.folder_root / safe_file_name(
+            f"contrato_{measurement.contrato}_medicao_{measurement.medicao}"
+        )
+        try:
+            billed = invoice_state(image)
+            if billed is None:
+                raise ScreenError("A aba Notas Fiscais não está visível; não vou presumir que está vazia.")
+            if billed:
+                measurement.situacao = "ja_tem_nota"
+            elif measurement.medicao in self.skip or self.only not in (None, measurement.medicao):
+                measurement.situacao = "ignorada"
+            elif self.accept is None and (previous := _downloaded_before(folder)) is not None:
+                measurement.situacao = "baixado" if previous else "sem_anexo"
+                measurement.arquivos = previous
+            elif self.needed is not None and _reuse(
+                screen, self.downloads, measurement, folder, self.needed, step
+            ):
+                runlog.event("anexos:reaproveitados")
+                print("    anexos de uma execução anterior reaproveitados")
+            else:
+                _set_aside(folder)
+                _export_attachments(screen, self.downloads, measurement, folder, step, self.sufficient)
+                if measurement.situacao != "sem_nf":
+                    self.exported += 1
+        except Exception:
+            measurement.situacao = "erro"
+            raise
+        finally:
+            write_report(self.folder_root / "resumo.csv", report)
+        runlog.event("medicao:situacao_final", situacao=measurement.situacao)
+        print(f"    {measurement.situacao}")
+        step(f"medicao_{measurement.medicao}")
+        self.current = None
+        if self.limit is not None and self.exported >= self.limit:
+            return True
+        if self.accept is not None:
+            if measurement.situacao in ("baixado", "sem_anexo") and self.accept(measurement, folder):
+                return True
+            if self.only == measurement.medicao:
+                return True
+        return False
+
+
 def run_follow_up(
     screen: RemoteScreen,
     downloads: DownloadCollector,
@@ -845,6 +1088,9 @@ def run_follow_up(
     skip: frozenset[str] = frozenset(),
     needed=None,
     sufficient=None,
+    recover=None,
+    gate=None,
+    new_period=None,
 ) -> list[Measurement]:
     """Walk every filtered row with the arrow key; `limit` counts exported measurements.
 
@@ -853,82 +1099,12 @@ def run_follow_up(
     `only` restricts the export to one measurement number; `skip` leaves some out.
     A measurement with no invoice among its attachment names is left out and does not
     use up `limit`.
+
+    `recover(where, reason, options)` and `gate(where)` let the operator steer a
+    persistent session: see `_FollowUp`. Both are optional; without them nothing changes.
     """
-    _close_leftovers(screen)
-    _open_module(screen)
-    step("modulo")
-    _apply_filters(screen, start, end)
-    step("filtrado")
-
-    if _read_grid(screen) is None:
-        print("Nenhuma medição no período.")
-        return []
-    _show_invoices_tab(screen)
-    step("notas_fiscais")
-    # Opening the details can push the whole screen down, so measure the grid again.
-    grid = _read_grid(screen)
-    if grid is None:
-        raise ScreenError("Não encontrei a tabela depois de abrir os Detalhes.")
-    image = screen.capture()
-    if vision.has_pending_approval_rows(image, *_grid_bounds(image, grid)):
-        raise ScreenError("A tabela mostra medições em aprovação; o filtro Liberada não foi aplicado.")
-
-    folder_root = output / f"{start:%Y-%m-%d}_a_{end:%Y-%m-%d}"
-    report: list[Measurement] = []
-    seen: set[tuple[str, str]] = set()
-    exported = 0
-    while len(report) < _MAX_ROWS:
-        image = screen.wait_stable(settle_seconds=0.8)
-        y = selected_y(image, grid)
-        if y is None:
-            raise ScreenError("Perdi a linha selecionada da tabela.")
-        measurement = read_selected_row(image, grid, y)
-        if measurement.key in seen:
-            break
-        seen.add(measurement.key)
-        report.append(measurement)
-        runlog.set_context(medicao=measurement.medicao, contrato=measurement.contrato)
-        runlog.event("medicao:inicio", fornecedor=measurement.fornecedor, situacao=measurement.situacao)
-        print(f"Contrato {measurement.contrato}, medição {measurement.medicao}: {measurement.fornecedor}")
-
-        folder = folder_root / safe_file_name(
-            f"contrato_{measurement.contrato}_medicao_{measurement.medicao}"
-        )
-        try:
-            billed = invoice_state(image)
-            if billed is None:
-                raise ScreenError("A aba Notas Fiscais não está visível; não vou presumir que está vazia.")
-            if billed:
-                measurement.situacao = "ja_tem_nota"
-            elif measurement.medicao in skip or only not in (None, measurement.medicao):
-                measurement.situacao = "ignorada"
-            elif accept is None and (previous := _downloaded_before(folder)) is not None:
-                measurement.situacao = "baixado" if previous else "sem_anexo"
-                measurement.arquivos = previous
-            elif needed is not None and _reuse(screen, downloads, measurement, folder, needed, step):
-                runlog.event("anexos:reaproveitados")
-                print("    anexos de uma execução anterior reaproveitados")
-            else:
-                _set_aside(folder)
-                _export_attachments(screen, downloads, measurement, folder, step, sufficient)
-                if measurement.situacao != "sem_nf":
-                    exported += 1
-        except Exception:
-            measurement.situacao = "erro"
-            raise
-        finally:
-            write_report(folder_root / "resumo.csv", report)
-        runlog.event("medicao:situacao_final", situacao=measurement.situacao)
-        print(f"    {measurement.situacao}")
-        step(f"medicao_{measurement.medicao}")
-        if limit is not None and exported >= limit:
-            break
-        if accept is not None:
-            if measurement.situacao in ("baixado", "sem_anexo") and accept(measurement, folder):
-                break
-            if only == measurement.medicao:
-                break
-        if not _next_row(screen, grid):
-            break
-    print(f"Resumo em {folder_root / 'resumo.csv'}")
-    return report
+    return _FollowUp(
+        screen, downloads, start, end, output, limit=limit, step=step, accept=accept, only=only,
+        skip=skip, needed=needed, sufficient=sufficient, recover=recover, gate=gate,
+        new_period=new_period,
+    ).run()
