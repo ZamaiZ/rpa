@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import webbrowser
 from datetime import date, datetime
@@ -15,11 +16,16 @@ from fastapi.staticfiles import StaticFiles
 
 from ..config import AppConfig, load_config
 from ..errors import MegaRpaError
-from . import runs, settings_api
+from . import remote, runs, settings_api
 from .runner import Runner, RunnerError
 
 DIST = Path(__file__).parent / "dist"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _env_set(name: str) -> set[str]:
+    """Comma separated host names from an environment variable, lower-cased."""
+    return {item.strip().lower() for item in os.environ.get(name, "").split(",") if item.strip()}
 
 
 def create_app(root: Path | None = None, explicit_config: Path | None = None) -> FastAPI:
@@ -33,14 +39,43 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
     runner = Runner(root, config().data_dir, explicit_config)
     app.state.runner = runner
 
+    allowed_hosts = LOCAL_HOSTS | _env_set("MEGA_RPA_ALLOWED_HOSTS")
+    allowed_origins = LOCAL_HOSTS | _env_set("MEGA_RPA_ALLOWED_ORIGINS") | _env_set("MEGA_RPA_ALLOWED_HOSTS")
+
+    authenticator = remote.build_authenticator()
+
+    def host_allowed(headers) -> bool:
+        host = urlparse("//" + (headers.get("host") or "")).hostname or ""
+        return not host or host.lower() in allowed_hosts
+
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next):
+        if authenticator is None or request.url.path == "/healthz" or authenticator.allows(request.headers):
+            return await call_next(request)
+        reply = JSONResponse({"erro": "Acesso não autorizado."}, status_code=401)
+        if authenticator.challenge:
+            reply.headers["WWW-Authenticate"] = f'Basic realm="{authenticator.realm}", charset="UTF-8"'
+        return reply
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> dict:
+        return {"ok": True}
+
+    vnc_url = remote.register_vnc(
+        app,
+        host_allowed=host_allowed,
+        origin_allowed=lambda name: name.lower() in allowed_origins,
+        authenticator=authenticator,
+    )
+
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         host = urlparse("//" + (request.headers.get("host") or "")).hostname or ""
-        if host and host not in LOCAL_HOSTS:
+        if host and host.lower() not in allowed_hosts:
             return JSONResponse({"erro": "Host não permitido."}, status_code=403)
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin:
-            if (urlparse(origin).hostname or "") not in {"localhost", "127.0.0.1", "::1"}:
+            if (urlparse(origin).hostname or "").lower() not in allowed_origins:
                 return JSONResponse({"erro": "Origem não permitida."}, status_code=403)
         return await call_next(request)
 
@@ -65,6 +100,7 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
             "ambiente": cfg.environment,
             "hoje": date.today().isoformat(),
             "credenciais_faltando": settings_api.view(root)["credenciais_faltando"],
+            "tela_remota": vnc_url,
         }
 
     @app.get("/api/semana")
@@ -197,16 +233,22 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
     return app
 
 
-def serve(port: int = 8765, open_browser: bool = True, explicit_config: Path | None = None) -> int:
+def serve(
+    port: int = 8765,
+    open_browser: bool = True,
+    explicit_config: Path | None = None,
+    host: str | None = None,
+) -> int:
     import uvicorn
 
+    host = host or os.environ.get("MEGA_RPA_HOST") or "127.0.0.1"
     app = create_app(Path.cwd(), explicit_config)
     url = f"http://localhost:{port}"
     if open_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    print(f"Painel Mega RPA em {url} (Ctrl+C para sair)")
+    print(f"Painel Mega RPA em {url} (escutando em {host}; Ctrl+C para sair)")
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning")
     finally:
         app.state.runner.shutdown()
     return 0

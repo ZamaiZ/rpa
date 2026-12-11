@@ -39,6 +39,16 @@ class Invoice:
     bank_options: int = 0  # accounts written on the invoice; more than one is not guessed
     pix_key: str = ""
     banks: tuple[BankAccount, ...] = ()
+    layer: str = ""  # which reader understood it: danfse, sp or generic
+    uncertain: tuple[str, ...] = ()  # fields read without a second source that agrees
+
+
+@dataclass(frozen=True, slots=True)
+class Hints:
+    """What the measurement already says about the invoice; used to confirm what is read."""
+
+    amount: Decimal | None = None
+    file_names: tuple[str, ...] = ()
 
 
 def parse_money(text: str) -> Decimal | None:
@@ -259,13 +269,174 @@ def parse_sao_paulo(text: str) -> Invoice | None:
     )
 
 
-def kind_of(text: str) -> str | None:
-    """'sp' or 'danfse' from the header text of an invoice, None for anything else."""
+_MONEY = re.compile(r"\d{1,3}(?:\.\d{3})*,\d{2}")
+_DATE = re.compile(r"\d{2}/\d{2}/\d{4}")
+_ACCESS_KEY = re.compile(r"chave\s+de\s+acesso[^\d]{0,60}((?:\d[\s.]?){50})", re.IGNORECASE)
+
+
+def _has(line: str, *parts: str) -> bool:
+    """True when the letters and digits of the line contain every part (OCR drops accents)."""
+    key = _key(line)
+    return all(_key(part) in key for part in parts)
+
+
+def _first(lines: list[str], start: int, *parts: str) -> int | None:
+    return next((i for i in range(start, len(lines)) if _has(lines[i], *parts)), None)
+
+
+def _party(block: list[str]) -> tuple[str, str]:
+    """(id, name) of the provider or customer block of a municipal invoice."""
+    identity = ""
+    for line in block:
+        found = _CNPJ_CPF.search(line)
+        if found:
+            identity = re.sub(r"\D", "", found.group())
+            break
+    name = ""
+    for index, line in enumerate(block[:-1]):
+        key = _key(line)
+        if "social" in key and "fantasia" not in key and len(line) <= 30:
+            name = block[index + 1].strip()
+            break
+    return identity, name
+
+
+def _number_from_key(text: str, issued: date | None) -> tuple[str, str] | None:
+    """(number, provider id) from the 50 digit access key of the national NFS-e."""
+    found = _ACCESS_KEY.search(text)
+    if not found:
+        return None
+    digits = re.sub(r"\D", "", found.group(1))
+    if len(digits) != 50:
+        return None
+    sequence = digits[23:36]
+    if issued and sequence.startswith(str(issued.year)):
+        sequence = sequence[4:]
+    return str(int(sequence)), digits[9:23]
+
+
+def parse_generic(text: str, hints: Hints | None = None) -> Invoice | None:
+    """Read a municipal service invoice by its labels, whatever the city's layout.
+
+    Layouts of the ABRASF family share the sections Prestador, Tomador, Serviço and Valores.
+    Fields that cannot be confirmed are listed in `uncertain`; the review decides what to do.
+    """
+    hints = hints or Hints()
     key = _key(text)
-    if "danfse" in key or "documentoauxiliardanfse" in key:
+    if "prestador" not in key or ("tomador" not in key and "destinatario" not in key):
+        return None
+    if "notafiscaldeservi" not in key and "nfse" not in key:
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    provider = _first(lines, 0, "prestador", "servi")
+    if provider is None:
+        provider = _first(lines, 0, "prestador")
+    customer = None if provider is None else _first(lines, provider + 1, "tomador")
+    if provider is None or customer is None:
+        return None
+    end = next(
+        (i for i in range(customer + 1, len(lines))
+         if _has(lines[i], "servi", "prestado") or _has(lines[i], "descri", "servi")
+         or _has(lines[i], "discrimina")),
+        len(lines),
+    )
+    provider_id, provider_name = _party(lines[provider + 1 : customer])
+    customer_id, customer_name = _party(lines[customer + 1 : end])
+    if len(provider_id) not in (11, 14) or len(customer_id) not in (11, 14) or not provider_name:
+        return None
+    uncertain: list[str] = []
+
+    issued: date | None = None
+    for index, line in enumerate(lines):
+        if _has(line, "emiss"):
+            window = " ".join(lines[index : index + 3])
+            found = _DATE.search(window)
+            if found:
+                issued = datetime.strptime(found.group(), "%d/%m/%Y").date()
+                break
+    if issued is None:
+        found = _DATE.search(text)
+        if not found:
+            return None
+        issued = datetime.strptime(found.group(), "%d/%m/%Y").date()
+        uncertain.append("emissão")
+
+    named = {re.sub(r"^0+", "", token) for name in hints.file_names for token in re.findall(r"\d{3,}", name)}
+    number = ""
+    from_key = _number_from_key(text, issued)
+    if from_key and from_key[1] == provider_id:
+        number = from_key[0]
+    if not number:
+        label = re.search(r"\bnota\s*(?:fiscal)?\s*[:n°º]*\s*(\d{4,13})\b", text, re.IGNORECASE)
+        if label:
+            digits = label.group(1)
+            digits = digits[4:] if digits.startswith(str(issued.year)) and len(digits) > 6 else digits
+            number = re.sub(r"^0+", "", digits)
+    if not number and named:
+        number = sorted(named)[0]
+        uncertain.append("número")
+    if not number:
+        return None
+
+    amounts: list[Decimal] = []
+    first_row: list[Decimal | None] = []
+    begin = _first(lines, 0, "valores")
+    if begin is not None:
+        stop = _first(lines, begin + 1, "outras", "informa")
+        stop = len(lines) if stop is None else stop
+        amounts = [parse_money(line) for line in lines[begin:stop] if _MONEY.fullmatch(line)]
+        amounts = [value for value in amounts if value is not None]
+        ibs = _first(lines, begin + 1, "ibs")  # the second row of Valores starts at its labels
+        first_row = [
+            parse_money(line) for line in lines[begin : ibs if ibs is not None and ibs < stop else stop]
+            if _MONEY.fullmatch(line)
+        ]
+    if hints.amount is not None and hints.amount in amounts:
+        amount = hints.amount
+    else:
+        labelled = re.search(r"valor\s+(?:total|dos\s+servi\S+)[^\d]{0,30}(\d[\d.]*,\d{2})", text, re.IGNORECASE)
+        amount = parse_money(labelled.group(1)) if labelled else (amounts[0] if amounts else None)
+        if amount is None or amount <= 0:
+            return None
+        uncertain.append("valor")
+
+    retentions: dict[str, Decimal] = {}
+    federal = _first(lines, 0, "tributos", "federais")
+    if federal is not None and begin is not None and federal < begin:
+        values = [parse_money(line) for line in lines[federal:begin] if _MONEY.fullmatch(line)]
+        if len(values) == 6 and all(value is not None for value in values):
+            for name, position in (("INSS", 0), ("IRRF", 1), ("PIS/COFINS/CSLL", 4)):
+                if values[position]:
+                    retentions[name] = values[position]
+    if begin is not None and len(first_row) >= 8 and first_row[7]:
+        # The first row of Valores has 8 columns; a number in the last one (ISS Retido) means withheld.
+        retentions["ISS"] = first_row[7]
+
+    return Invoice(
+        number=number,
+        issued_on=issued,
+        provider_id=provider_id,
+        provider_name=provider_name,
+        customer_id=customer_id,
+        customer_name=customer_name,
+        amount=amount,
+        retentions=retentions,
+        layer="generic",
+        uncertain=tuple(uncertain),
+        **_bank_data(lines, None),
+    )
+
+
+def kind_of(text: str) -> str | None:
+    """'sp', 'danfse' or 'generic' from the header text of an invoice, None for anything else."""
+    key = _key(text)
+    # "da NFS-e" in running text also squeezes to "danfse"; the real title is one word.
+    if re.search(r"danfse", text, re.IGNORECASE) or "documentoauxiliardanfse" in key:
         return "danfse"
     if "prefeituradomunicipiodesaopaulo" in key:
         return "sp"
+    if "notafiscaldeservi" in key or "nfse" in key:
+        return "generic"
     return None
 
 
@@ -290,9 +461,14 @@ def classify(path: Path) -> str | None:
         return kind_of(read_strip(document[0], 0.0, _HEADER))
 
 
-def read_invoice(path: Path) -> Invoice | None:
-    if classify(path) is None:
+def read_invoice(path: Path, hints: Hints | None = None) -> Invoice | None:
+    """Read the service invoice in a PDF; None when it is not one or cannot be understood.
+
+    Without a recognisable header the whole page is still read (the title may be a logo),
+    unless the file says it is a payment slip.
+    """
+    if classify(path) is None and "boleto" in _key(path.stem):
         return None
     content = extract_pdf(path, PdfOcrEngine())
     text = "\n".join(page.text for page in content.pages)
-    return parse_danfse(text) or parse_sao_paulo(text)
+    return parse_danfse(text) or parse_sao_paulo(text) or parse_generic(text, hints)

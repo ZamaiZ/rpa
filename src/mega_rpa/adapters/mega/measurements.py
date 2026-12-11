@@ -127,23 +127,45 @@ def _show_measurements_tab(screen: RemoteScreen) -> None:
         forms.wait_label(screen, "Dt. Medição", area=forms.TOP)
 
 
-def read_justification(screen: RemoteScreen, entry: Entry) -> None:
-    def window(boxes):
-        return forms.window_title(boxes, "Medições")
+def item_rows(boxes, header) -> list:
+    """The grid rows of "Itens do Contrato": the small whole numbers under "Seq.", top to bottom."""
+    rows: list = []
+    for box in sorted(boxes, key=lambda b: b.y):
+        inside = header.x - 40 <= box.x <= header.x + 90 and header.y + 8 < box.y < header.y + 110
+        if inside and re.fullmatch(r"\d{1,3}", box.text.strip()):
+            if not rows or box.y - rows[-1].y > 7:
+                rows.append(box)
+    return rows
 
-    # Looking for an open window reads the whole screen; only a resumed run can have one.
-    if not entry.measurement_opened or forms.look(screen.capture(), window) is None:
-        _find_measurement(screen, entry)
-    title = forms.wait(screen, window, "janela da medição")
-    forms.check_spe(screen, title, entry)
-    screen.wait_stable(settle_seconds=0.5)
+
+def pick_justification(candidates: list[tuple[str, set[int]]], number: int, *, any_text: bool = False):
+    """Index of the first release text that is not empty and cites this invoice; None if none does.
+
+    `any_text` (the operator waived the cited-invoice check) accepts the first non-empty one.
+    Returns (index, reasons) where reasons explain each rejected row.
+    """
+    reasons: list[str] = []
+    for index, (text, cited) in enumerate(candidates, 1):
+        if not text.strip():
+            reasons.append(f"item {index}: justificativa vazia")
+        elif any_text or number in cited:
+            return index - 1, reasons
+        elif cited:
+            reasons.append(f"item {index}: cita a nota {', '.join(map(str, sorted(cited)))}")
+        else:
+            reasons.append(f"item {index}: não cita nenhuma nota")
+    return None, reasons
+
+
+def _read_release(screen: RemoteScreen, title) -> tuple[list[str], str]:
+    """The release tab of the selected item: text lines read, and what Ctrl+C copied."""
     screen.press("Alt+b")  # LIBERAÇÃO
     label = forms.reveal(screen, "Justificativa da Liberação", title.x, title.y + 250)
     image = screen.wait_stable()
     with vision.accurate():  # this text may be typed back into the note
-        entry.justification = justification_lines(forms.read(image), label)
-    if not entry.justification:
-        raise BusinessException("a justificativa da liberação está vazia")
+        lines = justification_lines(forms.read(image), label)
+    if not lines:
+        return [], ""
     screen.go("justificativa_texto", lambda: (label.x, label.y + 50))
     screen.press("Control+a")
     screen.press("Control+c")
@@ -157,7 +179,64 @@ def read_justification(screen: RemoteScreen, entry: Entry) -> None:
         if copied:
             break
     # Keep it only when it is clearly this text and not something older.
-    entry.clipboard = copied if _same_text(entry.justification, copied) else ""
+    return lines, copied if _same_text(lines, copied) else ""
+
+
+def read_justification(screen: RemoteScreen, entry: Entry) -> None:
+    def window(boxes):
+        return forms.window_title(boxes, "Medições")
+
+    # Looking for an open window reads the whole screen; only a resumed run can have one.
+    if not entry.measurement_opened or forms.look(screen.capture(), window) is None:
+        _find_measurement(screen, entry)
+    title = forms.wait(screen, window, "janela da medição")
+    forms.check_spe(screen, title, entry)
+    screen.wait_stable(settle_seconds=0.5)
+
+    def header(boxes):
+        return forms.find(boxes, "Seq.", lambda b: 150 < b.y - title.y < 400)
+
+    forms.click_label(
+        screen, "Itens do Contrato", where=lambda b: 100 < b.y - title.y < 260, timeout=15,
+    )
+    boxes = forms.read(screen.wait_stable())
+    seq = header(boxes)
+    rows = item_rows(boxes, seq) if seq is not None else []
+    runlog.event("medicao:itens_do_contrato", total=len(rows))
+    candidates: list[tuple[str, set[int]]] = []
+    texts: list[tuple[list[str], str]] = []
+    chosen = None
+    for index, row in enumerate(rows or [None], 1):
+        if row is not None:
+            if index > 1:  # back to the grid, then the next item
+                forms.click_label(
+                    screen, "Itens do Contrato", where=lambda b: 100 < b.y - title.y < 260, timeout=15,
+                )
+            screen.click(row.x, row.y)
+            screen.wait_stable()
+        lines, copied = _read_release(screen, title)
+        text = copied or "\n".join(lines)
+        texts.append((lines, copied))
+        candidates.append((text, cited_invoices(text)))
+        chosen, reasons = pick_justification(
+            candidates, int(entry.number), any_text=forms.waived(entry, "nota_citada"),
+        )
+        runlog.event(
+            "medicao:liberacao_item", indice=index, total=max(len(rows), 1), aceita=chosen is not None,
+            motivo=reasons[-1] if reasons and chosen is None else "",
+        )
+        print(f"    liberação, item {index}/{max(len(rows), 1)}: "
+              + ("justificativa usada" if chosen is not None else (reasons[-1] if reasons else "")))
+        if chosen is not None:
+            break
+    if chosen is None:
+        forms.close_window(screen, title)
+        forms.wait_closed(screen, window, "fechamento da medição", timeout=60)
+        raise BusinessException(
+            "justificativa da liberação não encontrada em nenhum dos "
+            f"{len(candidates)} item(ns) do contrato ({'; '.join(reasons)})"
+        )
+    entry.justification, entry.clipboard = texts[chosen]
     text = entry.clipboard or "\n".join(entry.justification)
     folder = getattr(entry, "folder", None)
     if folder is not None:

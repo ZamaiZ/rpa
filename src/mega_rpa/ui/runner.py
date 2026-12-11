@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -119,7 +120,8 @@ class Runner:
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONPATH"] = str(self.root / "src")
+        env["PYTHONUNBUFFERED"] = "1"  # the console must show each line as it is printed, not at exit
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.root / "src"), os.environ.get("PYTHONPATH", "")]))
         env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(self.root / ".local" / "ms-playwright"))
         env[control.CONTROL_ENV] = str(self.control_dir)
         return env
@@ -135,11 +137,16 @@ class Runner:
                 control.WORKER_STATE,
             ):
                 (self.control_dir / name).unlink(missing_ok=True)
-            command = [sys.executable, "-X", "utf8", "-m", "mega_rpa"]
+            command = [sys.executable, "-u", "-X", "utf8", "-m", "mega_rpa"]
             if self.config_path is not None:
                 command += ["--config", str(self.config_path)]
             command += args
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            # Windows: own process group. POSIX: own session, so kill() can end Chromium with it.
+            group = (
+                {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+                if os.name == "nt"
+                else {"start_new_session": True}
+            )
             process = subprocess.Popen(
                 command,
                 cwd=self.root,
@@ -147,7 +154,7 @@ class Runner:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                creationflags=flags,
+                **group,
             )
             job = Job(action=args[0], args=args, started=time.time(), process=process)
             self.job = job
@@ -203,6 +210,10 @@ class Runner:
             with self._lock:
                 job.seq += 1
                 job.console.append({"n": job.seq, "t": round(time.time() - job.started, 2), "texto": text})
+            try:  # echo to the terminal that runs the panel
+                print(f"[robô] {text}", flush=True)
+            except (OSError, UnicodeError):
+                pass
         job.process.wait()
         with self._lock:
             job.exit_code = job.process.returncode
@@ -246,10 +257,16 @@ class Runner:
             job = self.job
             if job is None or job.process.poll() is not None:
                 raise RunnerError("Nenhuma execução em andamento.")
-            subprocess.run(
-                ["taskkill", "/PID", str(job.process.pid), "/T", "/F"],
-                capture_output=True, check=False,
-            )
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(job.process.pid), "/T", "/F"],
+                    capture_output=True, check=False,
+                )
+            else:
+                try:
+                    os.killpg(os.getpgid(job.process.pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     # -- reading -------------------------------------------------------
     def question(self) -> dict | None:
@@ -346,6 +363,7 @@ class Runner:
                 ),
                 "sessao": job.session_id,
                 "pergunta": question,
+                "puladas": control.read_skipped(self.control_dir),
                 "parada_pedida_em": job.stop_requested,
                 "console": [line for line in job.console if line["n"] > console_after],
                 "console_ultimo": job.seq,

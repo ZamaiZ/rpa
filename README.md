@@ -27,6 +27,14 @@ O setup cria `.venv`, instala `requirements.txt`, baixa o Chromium compatível p
 
 Se o setup falhar ao instalar dependências ou o Chromium, confira o acesso ao índice PyPI e ao download do Playwright e execute o mesmo comando novamente. Ele preserva a configuração local já criada.
 
+## Linux / VPS (Docker)
+
+Esta branch também roda num contêiner Linux, com painel, CAPTCHA pelo navegador (noVNC) e login opcional. Passo a passo em `GUIA_VPS.md`. O Windows continua como acima.
+
+```bash
+cp .env.example .env && docker compose up -d --build
+```
+
 ## Configuração local
 
 O setup copia `config.example.json` para `config.local.json`. Esse arquivo é local e começa com escrita desabilitada. As senhas ficam só no `.env`. Para a amostra fictícia, não é necessário editar a configuração. Não instale Tesseract para esta versão: `doctor` informa `ocr.available: false` até existir um adaptador OCR integrado.

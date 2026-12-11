@@ -1,0 +1,13 @@
+.git
+.venv
+.local
+.tmp
+.pytest_cache
+__REF_MEGA
+ui/node_modules
+**/__pycache__
+.env
+config.local.json
+*.bak
+tests
+docs

@@ -6,3 +6,4 @@ __pycache__/
 *.py[cod]
 .env
 __REF_MEGA/
+*.bak

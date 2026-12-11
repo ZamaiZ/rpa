@@ -6,6 +6,7 @@ less careful, so whatever it fails to confirm is read again by `vision`.
 
 from __future__ import annotations
 
+import sys
 from functools import lru_cache
 
 import cv2
@@ -20,7 +21,9 @@ _PADDING = 3  # same margin as RapidOCR boxes, which field positions are measure
 
 @lru_cache(maxsize=1)
 def _engine():
-    """The Windows engine, or None when the packages or the language are missing."""
+    """The Windows engine, or None when not on Windows or the packages or the language are missing."""
+    if sys.platform != "win32":
+        return None
     try:
         from winrt.windows.foundation import collections  # noqa: F401  needed by result.lines
         from winrt.windows.globalization import Language

@@ -31,7 +31,7 @@ from .ocr import read_boxes, read_strip
 
 _DPI = 170
 # Change when detection rules change, so that remembered results are read again.
-_CACHE_VERSION = "3"
+_CACHE_VERSION = "4"
 _IMAGE_TYPES = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff", ".gif", ".webp"}
 _TEXT_TYPES = {".txt", ".htm", ".html", ".csv"}
 _OFFICE_TYPES = {".docx", ".xlsx", ".xlsm", ".pptx"}
@@ -115,6 +115,38 @@ def valid_bank_line(digits: str) -> bool:
 def barcode_from_line(digits: str) -> str:
     """The 44 digits of the barcode that a 47 digit bank typed line stands for."""
     return digits[0:4] + digits[32] + digits[33:47] + digits[4:9] + digits[10:20] + digits[21:31]
+
+
+def line_from_barcode(code: str) -> str | None:
+    """The 47 digit typed line of a 44 digit bank barcode; None when its check digit fails."""
+    if len(code) != 44 or not code.isdigit() or code[0] == "8":
+        return None
+    body = code[:4] + code[5:]
+    check = 11 - _weighted(body) % 11
+    if int(code[4]) != (1 if check in (0, 10, 11) else check):
+        return None
+    free = code[19:]
+    fields = (code[:4] + free[:5], free[5:15], free[15:25])
+    line = "".join(f"{field}{_mod10(field)}" for field in fields) + code[4] + code[5:19]
+    return line if valid_bank_line(line) else None
+
+
+def _read_barcodes(image: np.ndarray) -> list[str]:
+    """Digits of the ITF barcodes in the image (payment slips use Interleaved 2 of 5)."""
+    try:
+        import zxingcpp
+    except ImportError:
+        return []
+    found: list[str] = []
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    for candidate in (image, gray, cv2.resize(gray, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)):
+        for result in zxingcpp.read_barcodes(candidate):
+            digits = re.sub(r"\D", "", result.text)
+            if len(digits) in (44, 48) and digits not in found:
+                found.append(digits)
+        if found:
+            break
+    return found
 
 
 def decode_bank_line(digits: str, today: date | None = None) -> tuple[Decimal, date | None]:
@@ -348,11 +380,21 @@ def _upright_signals(image: np.ndarray, lines: list[_Line], *, scanned: bool) ->
     """Signals of one orientation; also tells whether the page looks turned."""
     barcode = find_barcode(image)
     sideways = False
-    if scanned or barcode is not None:
+    codes = _read_barcodes(image)
+    solved = any(line_from_barcode(code) for code in codes)  # a valid slip needs no OCR
+    if (scanned or barcode is not None) and not solved:
         boxes = read_text(image)
         sideways = _lies_sideways(boxes)
         lines = lines + _ocr_lines(boxes)
     signals = _text_signals(lines)
+    for code in codes:
+        where = [barcode] if barcode is not None else []
+        if code[0] == "8":
+            signals.append(_Signal(GUIA, "código de barras de guia ou conta", where))
+            continue
+        typed = line_from_barcode(code)
+        if typed is not None:
+            signals.append(_Signal(BOLETO, "linha digitável de boleto (lida do código de barras)", where, typed))
     for rect in _pix_qr(image):
         signals.append(_Signal(PIX, "QR Code de Pix", [rect]))
     if barcode is not None and not any(item.kind in (BOLETO, GUIA) for item in signals):

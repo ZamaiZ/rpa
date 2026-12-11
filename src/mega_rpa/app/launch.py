@@ -340,7 +340,8 @@ def _choose(
 ) -> list:
     """Look at `count` measurements in the Follow-Up and return those that may be launched."""
     chosen: list = []
-    counted: set[str] = set()  # measurements that count toward `count`; already launched ones do not
+    counted: set[str] = set()  # ready measurements; pending and already launched ones do not count
+    skipped: list[tuple[str, str]] = []
 
     def accept(measurement, folder) -> bool:
         review = review_folder(folder, config.extra_holidays)
@@ -360,15 +361,20 @@ def _choose(
                 "já há um lançamento desta nota registrado neste computador; pulei para a próxima",
             )
             return False
+        if entry is None or reasons:
+            # A pending measurement never uses up the limit: the run goes on to the next one
+            # until `count` are ready or the list ends, and every skip is logged with its reason.
+            number = review.invoice.number if review.invoice else ""
+            why = "; ".join(reasons) or review.resultado
+            report(measurement.contrato, measurement.medicao, number, "pendente", why)
+            skipped.append((measurement.medicao, why))
+            control.record_skipped(
+                measurement.medicao, measurement.contrato, number, why,
+                f"{first:%d/%m/%Y}", f"{last:%d/%m/%Y}",
+            )
+            return False
         counted.add(measurement.medicao)
         enough = count is not None and len(counted) >= count
-        if entry is None or reasons:
-            number = review.invoice.number if review.invoice else ""
-            report(
-                measurement.contrato, measurement.medicao, number, "pendente",
-                "; ".join(reasons) or review.resultado,
-            )
-            return enough
         print(f"    apta: {review.resultado}")
         runlog.event("medicao:apta", medicao=measurement.medicao, resultado=review.resultado)
         entry.folder = folder
@@ -382,6 +388,11 @@ def _choose(
         .resultado.startswith("apto_"),
         needed=lambda folder: files_needed(folder, config.extra_holidays, rehearsal=rehearsal),
     )
+    if skipped:
+        print(f"Medições deixadas como exceção nesta busca ({len(skipped)}):")
+        for medicao, why in skipped:
+            print(f"    {medicao}: {why}")
+        runlog.event("busca:excecoes", total=len(skipped), medicoes=[m for m, _ in skipped])
     return chosen
 
 
@@ -455,6 +466,7 @@ def begin(
     if until and limit != 1:
         raise ConfigurationError("O ensaio (--ate) usa uma única medição.")
     first, last = _period(start, end)
+    control.forget_skipped(wanted)  # a retry of one measurement keeps the others listed
     session_folder = config.data_dir / "lancar" / f"{datetime.now():%Y%m%d-%H%M%S}"
     runlog.start(session_folder)
     runlog.event("execucao:inicio", comando="lancar", inicio=str(first), fim=str(last), limite=limit,
@@ -553,11 +565,15 @@ def execute(
             while True:
                 if state is None:
                     if not queue:
-                        if exhausted:
+                        # With a limit, a measurement that fails before writing does not count:
+                        # look for another one until `limit` are written or the list ends.
+                        missing = None if limit is None else limit - written
+                        if exhausted and (until or missing is None or missing <= 0):
                             break
                         queue = _choose(
                             screen, downloads, config, ledger, first, last, wanted, record,
-                            count=limit, tried=tried, report=report, rehearsal=bool(until),
+                            count=missing if exhausted else limit, tried=tried, report=report,
+                            rehearsal=bool(until),
                         )
                         exhausted = True
                         if not queue:
@@ -587,7 +603,16 @@ def execute(
         if failed is None:
             print(f"Fim: {written} nota(s) gravada(s) nesta execução.")
             if not worker:
-                _wait_enter("Confira a tela e pressione Enter para fechar. ")
+                again = _wait_enter(
+                    "Fim da execução. Confira a tela. Quer ler de novo as medições deixadas como exceção?",
+                    (("", "Fechar"), ("novamente", "Ler de novo as pendentes")),
+                ).strip().lower()
+                if again == "novamente" and not until:
+                    tried.clear()
+                    queue, exhausted, written = [], False, 0
+                    runlog.start(session_folder)
+                    runlog.event("operador:resposta", resposta="ler_de_novo")
+                    continue
             return 0, screen
         writing = state is not None and state.run_id is not None and not state.finished
         if writing:

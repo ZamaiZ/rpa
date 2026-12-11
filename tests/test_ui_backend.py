@@ -183,3 +183,24 @@ def test_answer_validates_against_open_question(client):
     assert http.post("/api/execucao/responder", json={"resposta": "x"}).status_code == 409
     assert http.post("/api/execucao/responder", json={"resposta": "r"}).status_code == 200
     assert json.loads((control_dir / "resposta.json").read_text(encoding="utf-8")) == {"id": "abc", "resposta": "r"}
+
+
+def test_runner_environment_is_unbuffered(tmp_path):
+    from mega_rpa.ui.runner import Runner
+
+    env = Runner(tmp_path, tmp_path)._environment()
+    assert env["PYTHONUNBUFFERED"] == "1"
+
+
+def test_skipped_measurements_are_listed_and_forgotten(tmp_path, monkeypatch):
+    monkeypatch.setenv(control.ENV_VAR if hasattr(control, "ENV_VAR") else "MEGA_RPA_CONTROL_DIR", str(tmp_path))
+    control.record_skipped("41004", "5640", "34176", "sem boleto", "21/12/2026", "27/12/2026")
+    control.record_skipped("41005", "5641", "", "valor diferente", "21/12/2026", "27/12/2026")
+    control.record_skipped("41004", "5640", "34176", "de novo", "21/12/2026", "27/12/2026")
+    items = control.read_skipped(tmp_path)
+    assert [i["medicao"] for i in items] == ["41005", "41004"]  # same measurement is not duplicated
+    assert items[-1]["motivo"] == "de novo"
+    control.forget_skipped("41004")
+    assert [i["medicao"] for i in control.read_skipped(tmp_path)] == ["41005"]
+    control.forget_skipped()
+    assert control.read_skipped(tmp_path) == []

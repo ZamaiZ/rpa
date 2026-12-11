@@ -1,0 +1,38 @@
+# Uso: docker compose up -d --build
+# O painel fica em 127.0.0.1:8765. Para acesso externo use o túnel (perfil "tunnel"), nunca publique a porta.
+services:
+  robo:
+    build: .
+    image: markinvest/mega-rpa:local
+    init: true
+    restart: unless-stopped
+    shm_size: "1gb"
+    ports:
+      - "127.0.0.1:8765:8765"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      MEGA_RPA_ALLOWED_HOSTS: ${MEGA_RPA_ALLOWED_HOSTS:-}
+      # Acesso remoto: basic (usuário e senha) ou cloudflare. Vazio = só localhost, sem login.
+      MEGA_RPA_AUTH: ${MEGA_RPA_AUTH:-}
+      MEGA_RPA_AUTH_USER: ${MEGA_RPA_AUTH_USER:-}
+      MEGA_RPA_AUTH_PASSWORD: ${MEGA_RPA_AUTH_PASSWORD:-}
+      MEGA_RPA_CF_TEAM_DOMAIN: ${MEGA_RPA_CF_TEAM_DOMAIN:-}
+      MEGA_RPA_CF_AUD: ${MEGA_RPA_CF_AUD:-}
+    volumes:
+      - robo-data:/data
+
+  # Túnel Cloudflare (sem porta aberta na VPS). Ative com: docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}  # obrigatório ao usar o perfil tunnel
+    depends_on:
+      - robo
+
+volumes:
+  robo-data:

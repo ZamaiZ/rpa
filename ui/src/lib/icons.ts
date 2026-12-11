@@ -50,6 +50,7 @@ export {
   FaStop as Square,
   FaSun as Sun,
   FaTerminal as Terminal,
+  FaDesktop as MonitorPlay,
   FaTrashCan as Trash2,
   FaUser as UserRound,
   FaPlugCircleXmark as WifiOff,

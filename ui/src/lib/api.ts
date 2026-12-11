@@ -11,6 +11,15 @@ export interface Question {
   campo?: string
 }
 export interface ConsoleLine { n: number; t: number; texto: string }
+/** A measurement the robot left as exception, with the reason; can be retried from the panel. */
+export interface SkippedMeasurement {
+  medicao: string
+  contrato: string
+  nota: string
+  motivo: string
+  inicio: string
+  fim: string
+}
 export interface RobotState {
   estado: RobotStatus
   acao: string | null
@@ -23,6 +32,7 @@ export interface RobotState {
   codigo_saida?: number | null
   sessao?: string | null
   pergunta?: Question | null
+  puladas?: SkippedMeasurement[]
   parada_pedida_em?: number | null
   console?: ConsoleLine[]
   console_ultimo?: number
@@ -32,6 +42,7 @@ export interface AppState {
   ambiente: 'development' | 'non-production' | 'production'
   hoje: string
   credenciais_faltando: string[]
+  tela_remota?: string | null
 }
 
 export type UiLevel = 'info' | 'sucesso' | 'aviso' | 'erro' | 'incerto'

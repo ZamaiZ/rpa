@@ -3,8 +3,13 @@
   "paths": {
     "data_dir": ".local",
     "database": ".local/mega_rpa.sqlite3",
-    "logs_dir": ".local/logs",
-    "input_root": "examples"
+    "input_root": "/data/input"
+  },
+  "orion": {
+    "url": "https://orion.seniorcloud.com.br/",
+    "download_dir": "/data/downloads",
+    "holidays": [],
+    "spe_aliases": {}
   },
   "ocr": {
     "tesseract_exe": null,
@@ -17,12 +22,5 @@
     "non_production_confirmed": false,
     "idempotency_fields": [],
     "required_fields": []
-  },
-  "orion": {
-    "url": "https://orion.seniorcloud.com.br/",
-    "download_dir": "~/Downloads/Markinvest-Mega",
-    "spe_aliases": {
-      "SEQ18 EMPREENDIMENTOS IMOBILIARIOS": "PARQUE RHODES"
-    }
   }
 }

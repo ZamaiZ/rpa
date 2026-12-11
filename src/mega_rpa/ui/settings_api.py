@@ -81,7 +81,8 @@ def validate_and_save(root: Path, new_config: dict) -> dict:
 
 def run_cli_json(root: Path, args: list[str], timeout: int = 90) -> tuple[int, dict | None, str]:
     """Run a read-only CLI command and parse its JSON output."""
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONPATH=str(root / "src"))
+    env = dict(os.environ, PYTHONUTF8="1")
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(root / "src"), os.environ.get("PYTHONPATH", "")]))
     env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(root / ".local" / "ms-playwright"))
     process = subprocess.run(
         [sys.executable, "-X", "utf8", "-m", "mega_rpa", *args],
