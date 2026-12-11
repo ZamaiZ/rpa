@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -10,6 +11,24 @@ from playwright.sync_api import Browser, BrowserContext, Page, Playwright, sync_
 
 from ..errors import BrowserAutomationError
 from ..observability import runlog
+
+VIEWPORT_ENV = "MEGA_RPA_VIEWPORT"
+CONTAINER_ENV = "MEGA_RPA_CONTAINER"
+
+
+def fixed_viewport() -> tuple[int, int] | None:
+    """`MEGA_RPA_VIEWPORT=1360x768` pins the page size (Docker/Xvfb). Unset keeps the window-following mode."""
+    value = os.environ.get(VIEWPORT_ENV, "").strip().lower()
+    if not value:
+        return None
+    match = re.fullmatch(r"(\d{3,5})x(\d{3,5})", value)
+    if match is None:
+        raise BrowserAutomationError(f"{VIEWPORT_ENV} deve ter o formato LARGURAxALTURA, por exemplo 1360x768.")
+    return int(match.group(1)), int(match.group(2))
+
+
+def in_container() -> bool:
+    return os.environ.get(CONTAINER_ENV) == "1"
 
 
 def _safe_location(url: str) -> str:
@@ -83,15 +102,30 @@ class BrowserSession:
     def _context_options(self) -> dict[str, object]:
         if not self.maximized:
             return {}
+        permissions = ["clipboard-read", "clipboard-write"]
+        size = fixed_viewport()
+        if size is not None:
+            # Linux/Docker: no window to follow, so the canvas size is pinned instead.
+            return {
+                "viewport": {"width": size[0], "height": size[1]},
+                "device_scale_factor": 1,
+                "permissions": permissions,
+            }
         # The page follows the window, so the remote desktop fills it with no borders.
-        return {"no_viewport": True, "permissions": ["clipboard-read", "clipboard-write"]}
+        return {"no_viewport": True, "permissions": permissions}
 
     def _launch_args(self) -> list[str]:
+        args: list[str] = []
+        if in_container():
+            args += ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
         if not self.maximized:
-            return []
-        # Scale 1 keeps screenshots pixel-compatible whatever the Windows display scaling is.
+            return args
+        # Scale 1 keeps screenshots pixel-compatible whatever the display scaling is.
+        size = fixed_viewport()
+        if size is not None:
+            return args + ["--force-device-scale-factor=1", "--window-position=0,0"]
         # Fullscreen (like F11) drops the tab and address bars, so the canvas size is the same on every run.
-        return ["--start-fullscreen", "--force-device-scale-factor=1"]
+        return args + ["--start-fullscreen", "--force-device-scale-factor=1"]
 
     @property
     def pages(self) -> tuple[Page, ...]:

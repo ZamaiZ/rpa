@@ -63,6 +63,9 @@ def _parser() -> argparse.ArgumentParser:
     panel = commands.add_parser("ui", help="Abre o painel web local (localhost).")
     panel.add_argument("--port", type=int, default=8765)
     panel.add_argument("--no-open", action="store_true", help="Não abre o navegador sozinho")
+    panel.add_argument(
+        "--host", default=None, help="Endereço de escuta (padrão 127.0.0.1 ou MEGA_RPA_HOST; em Docker, 0.0.0.0)"
+    )
 
     status = commands.add_parser("status", help="Lista metadados das execuções locais.")
     status.add_argument("--limit", type=int, default=50)
@@ -87,6 +90,8 @@ def _windows_ocr_status() -> dict[str, object]:
         return {"available": False}
     if winocr.available():
         return {"available": True, "language": winocr.LANGUAGE}
+    if sys.platform != "win32":
+        return {"available": False, "reason": "o OCR do Windows só existe no Windows; o robô usa o RapidOCR"}
     return {
         "available": False,
         "reason": f"faltam os pacotes winrt ou o OCR do Windows em {winocr.LANGUAGE}; "
@@ -188,7 +193,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "ui":
         from ..ui.server import serve
 
-        return serve(args.port, not args.no_open, args.config)
+        from ..browser.session import in_container
+
+        return serve(args.port, not args.no_open and not in_container(), args.config, args.host)
     try:
         config = load_config(args.config)
         configure_logging(args.log_level)

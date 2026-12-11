@@ -39,6 +39,11 @@ class CoordMap:
 
     def require_size(self, size: tuple[int, int]) -> None:
         """A size never seen before is simply learned: targets are saved under that size."""
+        if self.key(size) not in SEED and self.key(size) not in self._data:
+            # Some clicks in invoices/payment/login use fixed offsets measured at 1360x768.
+            runlog.event("mapa:tamanho_fora_do_padrao", tela=self.key(size), padrao=sorted(SEED))
+            print(f"Aviso: tela {self.key(size)} difere do padrão {', '.join(sorted(SEED))}; "
+                  "alguns cliques usam posições fixas. No Docker use MEGA_RPA_VIEWPORT=1360x768.")
         if self._data and self.key(size) not in self._data:
             runlog.event("mapa:tamanho_novo", tela=self.key(size), conhecidos=self.known_sizes())
             print(f"Tamanho {self.key(size)} ainda não calibrado (já há {', '.join(self.known_sizes())}); aprendendo.")

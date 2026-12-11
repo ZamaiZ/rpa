@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -139,7 +140,12 @@ class Runner:
             if self.config_path is not None:
                 command += ["--config", str(self.config_path)]
             command += args
-            flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            # Windows: own process group. POSIX: own session, so kill() can end Chromium with it.
+            group = (
+                {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+                if os.name == "nt"
+                else {"start_new_session": True}
+            )
             process = subprocess.Popen(
                 command,
                 cwd=self.root,
@@ -147,7 +153,7 @@ class Runner:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                creationflags=flags,
+                **group,
             )
             job = Job(action=args[0], args=args, started=time.time(), process=process)
             self.job = job
@@ -246,10 +252,16 @@ class Runner:
             job = self.job
             if job is None or job.process.poll() is not None:
                 raise RunnerError("Nenhuma execução em andamento.")
-            subprocess.run(
-                ["taskkill", "/PID", str(job.process.pid), "/T", "/F"],
-                capture_output=True, check=False,
-            )
+            if os.name == "nt":
+                subprocess.run(
+                    ["taskkill", "/PID", str(job.process.pid), "/T", "/F"],
+                    capture_output=True, check=False,
+                )
+            else:
+                try:
+                    os.killpg(os.getpgid(job.process.pid), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
 
     # -- reading -------------------------------------------------------
     def question(self) -> dict | None:

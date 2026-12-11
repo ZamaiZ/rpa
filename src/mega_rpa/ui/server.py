@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import webbrowser
 from datetime import date, datetime
@@ -22,6 +23,11 @@ DIST = Path(__file__).parent / "dist"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 
 
+def _env_set(name: str) -> set[str]:
+    """Comma separated host names from an environment variable, lower-cased."""
+    return {item.strip().lower() for item in os.environ.get(name, "").split(",") if item.strip()}
+
+
 def create_app(root: Path | None = None, explicit_config: Path | None = None) -> FastAPI:
     root = (root or Path.cwd()).resolve()
     app = FastAPI(title="Mega RPA", docs_url=None, redoc_url=None, openapi_url=None)
@@ -33,14 +39,17 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
     runner = Runner(root, config().data_dir, explicit_config)
     app.state.runner = runner
 
+    allowed_hosts = LOCAL_HOSTS | _env_set("MEGA_RPA_ALLOWED_HOSTS")
+    allowed_origins = LOCAL_HOSTS | _env_set("MEGA_RPA_ALLOWED_ORIGINS") | _env_set("MEGA_RPA_ALLOWED_HOSTS")
+
     @app.middleware("http")
     async def local_only(request: Request, call_next):
         host = urlparse("//" + (request.headers.get("host") or "")).hostname or ""
-        if host and host not in LOCAL_HOSTS:
+        if host and host.lower() not in allowed_hosts:
             return JSONResponse({"erro": "Host não permitido."}, status_code=403)
         origin = request.headers.get("origin")
         if request.method not in ("GET", "HEAD", "OPTIONS") and origin:
-            if (urlparse(origin).hostname or "") not in {"localhost", "127.0.0.1", "::1"}:
+            if (urlparse(origin).hostname or "").lower() not in allowed_origins:
                 return JSONResponse({"erro": "Origem não permitida."}, status_code=403)
         return await call_next(request)
 
@@ -197,16 +206,22 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
     return app
 
 
-def serve(port: int = 8765, open_browser: bool = True, explicit_config: Path | None = None) -> int:
+def serve(
+    port: int = 8765,
+    open_browser: bool = True,
+    explicit_config: Path | None = None,
+    host: str | None = None,
+) -> int:
     import uvicorn
 
+    host = host or os.environ.get("MEGA_RPA_HOST") or "127.0.0.1"
     app = create_app(Path.cwd(), explicit_config)
     url = f"http://localhost:{port}"
     if open_browser:
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
-    print(f"Painel Mega RPA em {url} (Ctrl+C para sair)")
+    print(f"Painel Mega RPA em {url} (escutando em {host}; Ctrl+C para sair)")
     try:
-        uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.run(app, host=host, port=port, log_level="warning")
     finally:
         app.state.runner.shutdown()
     return 0
