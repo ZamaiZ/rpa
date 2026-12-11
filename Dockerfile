@@ -6,6 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUTF8=1 \
     LANG=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
+    PATH=/opt/venv/bin:$PATH \
     PYTHONPATH=/app/src \
     DISPLAY=:99 \
     MEGA_RPA_CONTAINER=1 \
@@ -16,13 +17,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        xvfb openbox x11vnc novnc websockify supervisor tini \
+        python3-venv xvfb openbox x11vnc novnc websockify supervisor tini \
         fonts-liberation fonts-dejavu-core fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+RUN python3 -m venv /opt/venv \
+    && pip install --no-cache-dir -r requirements.txt
 
 COPY src ./src
 COPY config.docker.json ./config.docker.json

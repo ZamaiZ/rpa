@@ -24,7 +24,7 @@ services:
     restart: unless-stopped
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?defina TUNNEL_TOKEN no .env}
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}  # obrigatório ao usar o perfil tunnel
     depends_on:
       - robo
 
