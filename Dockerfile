@@ -12,6 +12,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     MEGA_RPA_CONTAINER=1 \
     MEGA_RPA_VIEWPORT=1360x768 \
     MEGA_RPA_HOST=0.0.0.0 \
+    MEGA_RPA_NOVNC=127.0.0.1:6080 \
+    MEGA_RPA_NOVNC_DIR=/usr/share/novnc \
     MEGA_RPA_PROFILE_DIR=/data/profile \
     XDG_DATA_HOME=/data/xdg
 
@@ -40,7 +42,7 @@ USER pwuser
 EXPOSE 8765
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
-    CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/api/estado', timeout=4)"
+    CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/healthz', timeout=4)"
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
 CMD ["supervisord", "-n", "-c", "/app/docker/supervisord.conf"]

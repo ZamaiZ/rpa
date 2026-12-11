@@ -32,6 +32,7 @@ export interface AppState {
   ambiente: 'development' | 'non-production' | 'production'
   hoje: string
   credenciais_faltando: string[]
+  tela_remota?: string | null
 }
 
 export type UiLevel = 'info' | 'sucesso' | 'aviso' | 'erro' | 'incerto'

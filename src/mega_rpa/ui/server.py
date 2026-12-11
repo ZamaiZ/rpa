@@ -16,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ..config import AppConfig, load_config
 from ..errors import MegaRpaError
-from . import runs, settings_api
+from . import remote, runs, settings_api
 from .runner import Runner, RunnerError
 
 DIST = Path(__file__).parent / "dist"
@@ -41,6 +41,32 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
 
     allowed_hosts = LOCAL_HOSTS | _env_set("MEGA_RPA_ALLOWED_HOSTS")
     allowed_origins = LOCAL_HOSTS | _env_set("MEGA_RPA_ALLOWED_ORIGINS") | _env_set("MEGA_RPA_ALLOWED_HOSTS")
+
+    authenticator = remote.build_authenticator()
+
+    def host_allowed(headers) -> bool:
+        host = urlparse("//" + (headers.get("host") or "")).hostname or ""
+        return not host or host.lower() in allowed_hosts
+
+    @app.middleware("http")
+    async def authenticate(request: Request, call_next):
+        if authenticator is None or request.url.path == "/healthz" or authenticator.allows(request.headers):
+            return await call_next(request)
+        reply = JSONResponse({"erro": "Acesso não autorizado."}, status_code=401)
+        if authenticator.challenge:
+            reply.headers["WWW-Authenticate"] = f'Basic realm="{authenticator.realm}", charset="UTF-8"'
+        return reply
+
+    @app.get("/healthz", include_in_schema=False)
+    def healthz() -> dict:
+        return {"ok": True}
+
+    vnc_url = remote.register_vnc(
+        app,
+        host_allowed=host_allowed,
+        origin_allowed=lambda name: name.lower() in allowed_origins,
+        authenticator=authenticator,
+    )
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -74,6 +100,7 @@ def create_app(root: Path | None = None, explicit_config: Path | None = None) ->
             "ambiente": cfg.environment,
             "hoje": date.today().isoformat(),
             "credenciais_faltando": settings_api.view(root)["credenciais_faltando"],
+            "tela_remota": vnc_url,
         }
 
     @app.get("/api/semana")

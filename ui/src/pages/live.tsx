@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Activity, Bell, CheckCircle2, ExternalLink, Hand, Loader2, OctagonX, PlayCircle, Square, Terminal, UserRound } from '@/lib/icons'
+import { Activity, Bell, CheckCircle2, ExternalLink, Hand, Loader2, MonitorPlay, OctagonX, PlayCircle, Square, Terminal, UserRound } from '@/lib/icons'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -69,6 +69,8 @@ export default function Live() {
   const state = robot?.estado ?? 'ocioso'
   const active = !['ocioso', 'concluido', 'encerrado'].includes(state)
   const { events, captures } = useSessionFeed(robot?.acao, robot?.sessao, active)
+  const remote = app?.tela_remota ?? null
+  const [tab, setTab] = useState<string | null>(null)
   const [now, setNow] = useState(Date.now())
   const [confirmKill, setConfirmKill] = useState(false)
   const consoleBox = useRef<HTMLDivElement>(null)
@@ -145,8 +147,9 @@ export default function Live() {
 
       <div className="space-y-4">
         {state === 'captcha' && (
-          <Banner tone="warning" icon={Hand} title="Resolva o CAPTCHA na janela do navegador">
-            O robô enviou o login do portal e espera você. Depois de resolver, ele segue sozinho.
+          <Banner tone="warning" icon={Hand} title={remote ? 'Resolva o CAPTCHA na aba Tela remota' : 'Resolva o CAPTCHA na janela do navegador'}>
+            <p>O robô enviou o login do portal e espera você. Depois de resolver, ele segue sozinho.</p>
+            {remote && <Button className="mt-3" onClick={() => setTab('tela')}><MonitorPlay /> Abrir a tela remota</Button>}
           </Banner>
         )}
         {question && (
@@ -209,12 +212,18 @@ export default function Live() {
           </div>
         )}
 
-        <Tabs defaultValue={hasLog ? 'eventos' : 'console'}>
+        <Tabs value={tab ?? (remote && state === 'captcha' ? 'tela' : hasLog ? 'eventos' : 'console')} onValueChange={setTab}>
           <TabsList>
+            {remote && <TabsTrigger value="tela"><MonitorPlay /> Tela remota</TabsTrigger>}
             {hasLog && <TabsTrigger value="eventos"><Activity /> Eventos <span className="num text-[11px] opacity-60">{events.length}</span></TabsTrigger>}
             {hasLog && <TabsTrigger value="capturas">Capturas <span className="num text-[11px] opacity-60">{captures.length}</span></TabsTrigger>}
             <TabsTrigger value="console"><Terminal /> Console</TabsTrigger>
           </TabsList>
+          {remote && (
+            <TabsContent value="tela">
+              <iframe title="Tela remota do robô" src={remote} className="h-[760px] w-full rounded-xl border bg-black" allow="clipboard-read; clipboard-write" />
+            </TabsContent>
+          )}
           <TabsContent value="eventos">
             {events.length === 0
               ? <EmptyState icon={Loader2} title={active ? 'Aguardando o primeiro evento' : 'Nenhum evento registrado'} description={active ? 'O robô ainda está abrindo o navegador.' : 'A execução terminou sem gerar eventos.'} />
