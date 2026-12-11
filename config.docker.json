@@ -1,0 +1,26 @@
+{
+  "environment": "development",
+  "paths": {
+    "data_dir": ".local",
+    "database": ".local/mega_rpa.sqlite3",
+    "input_root": "/data/input"
+  },
+  "orion": {
+    "url": "https://orion.seniorcloud.com.br/",
+    "download_dir": "/data/downloads",
+    "holidays": [],
+    "spe_aliases": {}
+  },
+  "ocr": {
+    "tesseract_exe": null,
+    "tessdata": null,
+    "language": "por"
+  },
+  "execution": {
+    "writes_enabled": false,
+    "flow_approved": false,
+    "non_production_confirmed": false,
+    "idempotency_fields": [],
+    "required_fields": []
+  }
+}

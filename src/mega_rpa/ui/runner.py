@@ -120,7 +120,7 @@ class Runner:
         env = dict(os.environ)
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
-        env["PYTHONPATH"] = str(self.root / "src")
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(self.root / "src"), os.environ.get("PYTHONPATH", "")]))
         env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(self.root / ".local" / "ms-playwright"))
         env[control.CONTROL_ENV] = str(self.control_dir)
         return env
